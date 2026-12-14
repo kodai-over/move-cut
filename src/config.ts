@@ -77,6 +77,18 @@ export const CHART = {
   scoreAxisHeadroom: 1.2,
   /** 波形の線を切る、サンプルの間隔（秒）。これより離れていれば（解析中の動画をはさむなど）線をつなげない */
   lineBreakGapSec: 1,
+  /** 音量波形のバーの色（AIの動き波形がないとき） */
+  audioColor: 'rgba(255, 255, 255, 0.34)',
+  /** 音量波形のバーの色（AIの動き波形を重ねるとき） */
+  audioSubtleColor: 'rgba(255, 255, 255, 0.14)',
+} as const
+
+/** 音量波形の抽出（ffmpeg.wasm の WORKERFS で映像をデコードせず音声だけ読む） */
+export const AUDIO = {
+  /** 抽出時のモノラルPCMサンプリングレート（Hz）。8bitなので1分で約240KB */
+  extractSampleRate: 4000,
+  /** タイムラインに並べる音量ピークの間隔（1秒あたりの点数） */
+  waveformFps: 10,
 } as const
 
 /** 区間の切り出し（ステップ2）のうち、スライダーで変えるパラメータ */
@@ -177,6 +189,8 @@ export const TIMELINE = {
   filmstripHeight: 48,
   /** 保存するコマのJPEG画質（0〜1） */
   filmstripQuality: 0.6,
+  /** 裏でコマを取り出すとき、何枚ごとにタイムラインへ反映するか */
+  filmstripBatchSize: 5,
   /** 波形の高さ（px） */
   waveformHeight: 44,
   /** 区間の帯の高さ（px）。タップ・ダブルタップ・端のドラッグをしやすい高さにする */

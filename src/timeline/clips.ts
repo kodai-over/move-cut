@@ -96,3 +96,29 @@ export function splitClip(
     c.id === id ? [{ ...c, end: cut }, { id: nextId, start: cut, end: c.end, keep: c.keep }] : [c],
   )
 }
+
+/**
+ * 新しい「残す」クリップを追加する（トリムトグル確定用）。
+ * from / to はどちらが先でもよい。開始位置はキーフレームに吸着させ、重なる既存クリップがあれば合体する。
+ * 最短の長さに満たなければ追加せず null を返す
+ */
+export function addClip(
+  clips: readonly EditClip[],
+  from: number,
+  to: number,
+  limits: TrimLimits,
+): { clips: EditClip[]; addedId: number } | null {
+  const { duration, minSec, keyframes } = limits
+  let start = Math.max(0, Math.min(duration, Math.min(from, to)))
+  const end = Math.max(0, Math.min(duration, Math.max(from, to)))
+  if (end - start < minSec) return null
+  if (keyframes && keyframes.length > 0) {
+    const latest = Math.max(0, end - minSec)
+    start = nearestKeyframe(start, keyframes)
+    if (start > latest) start = snapToKeyframe(latest, keyframes)
+  }
+  if (end - start < minSec) return null
+  const nextId = clips.length > 0 ? Math.max(...clips.map((c) => c.id)) + 1 : 0
+  const merged = mergeOverlaps([...clips, { id: nextId, start, end, keep: true }], nextId)
+  return { clips: merged, addedId: nextId }
+}

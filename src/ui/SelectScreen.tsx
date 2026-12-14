@@ -1,4 +1,4 @@
-// 動画選択画面：動画をまとめて選ぶと、全部の長さを読み込めしだい解析を始める
+// 動画選択画面：動画をまとめて選ぶと、長さと解像度を読み込みしだいすぐ編集画面を開く
 import { useEffect, useState } from 'react'
 import type { SelectedVideo } from '../App'
 import { createVideoElement, loadVideoInfo, supportWarnings, UserFacingError, type VideoInfo } from '../video/videoFile'
@@ -11,7 +11,7 @@ export interface LoadedVideo {
 interface Props {
   videos: SelectedVideo[]
   error?: string
-  /** 選んだばかりなら true（読み込めたら解析を始める。解析の失敗・中止で戻ってきたときは始めない） */
+  /** 選んだばかりなら true（読み込めたら編集画面を開く。確認でキャンセルして戻ったときは開かない） */
   autoStart: boolean
   onSelectFiles: (files: File[]) => void
   /** 読み込めた動画だけを渡す */
@@ -40,16 +40,12 @@ export function SelectScreen({ videos, error, autoStart, onSelectFiles, onStart,
   const [loaded, setLoaded] = useState<{ videos: SelectedVideo[]; results: LoadResult[] } | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
 
-  // 選んだ動画のメタデータを順に読み、非対応形式やサポート範囲外を事前に知らせる
+  // 選んだ動画のメタデータを並列で読み、非対応形式やサポート範囲外を事前に知らせる
   useEffect(() => {
     if (videos.length === 0) return
     let cancelled = false
     void (async () => {
-      const results: LoadResult[] = []
-      for (const v of videos) {
-        if (cancelled) return
-        results.push(await loadInfo(v.url))
-      }
+      const results = await Promise.all(videos.map((v) => loadInfo(v.url)))
       if (!cancelled) setLoaded({ videos, results })
     })()
     return () => {
@@ -102,7 +98,7 @@ export function SelectScreen({ videos, error, autoStart, onSelectFiles, onStart,
   return (
     <section className="select">
       <h1 className="wordmark">MoveCut</h1>
-      <label className="file-picker" title="動きのある区間を自動で切り出します。まとめて選ぶと1本のタイムラインにつなげます">
+      <label className="file-picker" title="選んだ動画をすぐに再生・トリミングできます。まとめて選ぶと1本のタイムラインにつなげます">
         <input
           type="file"
           accept="video/*"

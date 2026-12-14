@@ -1,8 +1,6 @@
-// 編集画面：上にプレビュー、すぐ下にタイムライン（コマの帯・動きの波形・区間の帯）。
-// まとめて選んだ動画は、撮った順に1本のタイムラインにつなげる。プレビューは再生位置にある動画に切り替え、
-// 動画の終わりまで再生したら次の動画を続けて再生する。解析が終わっていない動画は「解析中」と表示する。
-// 区間の帯をタップで頭から再生、ダブルタップで残す／捨てる、選んだ帯の両端をドラッグして伸縮する（動画をまたいでは伸ばせない）。
-// 書き出しは別画面。スライダー（AIの提案の作り直し）は設定シートに置く
+// 編集画面：上にプレビュー、すぐ下にタイムライン（コマの帯・音量／動き波形・区間の帯）。
+// 動画を選んだら待ち時間なしで開き、トリムボタンをトグルしている間に再生・スクロールした範囲をクリップとして追加する。
+// コマの帯・キーフレーム・音量波形は裏で読み込み、AIによる動き検出はボタンからオンデマンドで実行する
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Interval } from '../analysis/segment'
 import type { MotionSample } from '../analysis/types'
@@ -10,13 +8,16 @@ import { toCsv } from '../analysis/motion'
 import { excludedIntervals, segmentMotion } from '../analysis/segment'
 import { PREVIEW, SEGMENT_DEFAULTS, TIMELINE, type SegmentParams } from '../config'
 import type { NumberedClip } from '../export/batch'
-import { clipsFromIntervals, splitClip, trimClip, type ClipEdge, type EditClip } from '../timeline/clips'
+import type { AudioPeak } from '../timeline/audio'
+import { addClip, clipsFromIntervals, splitClip, trimClip, type ClipEdge, type EditClip } from '../timeline/clips'
 import { globalClipId, locate, shiftIntervals, shiftTimes, sourceOffsets, splitClipId } from '../timeline/sources'
 import type { FilmstripFrame } from '../video/analyzeVideo'
+import { extractFilmstrip } from '../video/filmstrip'
 import type { AnalyzingProgress, SourceAnalysis, SourceVideo } from '../App'
 import { baseName, downloadText } from './browser'
 import { ExportScreen } from './ExportScreen'
 import { Icon } from './icons'
+import { formatDuration } from './labels'
 import { Preview } from './Preview'
 import { SettingsSheet } from './SettingsSheet'
 import { Timeline, type PendingRange, type TimelineTool } from './Timeline'
@@ -25,20 +26,27 @@ import { useClipExporter } from './useClipExporter'
 interface Props {
   sources: SourceVideo[]
   analyses: SourceAnalysis[]
-  /** 裏で解析中の動画（なければ null） */
+  /** 裏でAI解析中の進み具合（なければ null） */
   analyzing: AnalyzingProgress | null
   params: SegmentParams
   onChangeParams: (params: SegmentParams) => void
+  /** 指定した動画のAI動き検出を実行する */
+  onRunAi: (indices: number[]) => void
+  /** 実行中のAI動き検出を中止する */
+  onCancelAi: () => void
   onBack: () => void
 }
 
-/** 手で変えたクリップ（動画ごと）。作ったときのパラメータと違えば（AIの提案を作り直したら）使わない */
-interface Edits {
-  params: SegmentParams
-  bySource: ReadonlyMap<number, EditClip[]>
-}
-
-export function EditScreen({ sources, analyses, analyzing, params, onChangeParams, onBack }: Props) {
+export function EditScreen({
+  sources,
+  analyses,
+  analyzing,
+  params,
+  onChangeParams,
+  onRunAi,
+  onCancelAi,
+  onBack,
+}: Props) {
   const videoRef = useRef<HTMLVideoElement>(null)
   /** 再生位置（全体の時刻） */
   const [currentTime, setCurrentTime] = useState(0)
@@ -52,6 +60,8 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
   /** クリップだけを再生中なら、そのクリップの番号（終わりで止める） */
   const [playingClipId, setPlayingClipId] = useState<number | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  /** トリムトグルON中：選択を始めた動画と動画内の開始時刻 */
+  const [marking, setMarking] = useState<{ source: number; anchor: number } | null>(null)
   /** 書き出し画面を開いたときの残すクリップ（開いている間に解析が終わっても変えない。分けて保存している途中で回がやり直しにならないように） */
   const [exportSnapshot, setExportSnapshot] = useState<{ chosen: NumberedClip[]; pendingCount: number } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -64,61 +74,110 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
   const [busy, setBusy] = useState(false)
   /** 動画ごとのキーフレームの時刻（読めなかったら null。吸着させない） */
   const [keyframes, setKeyframes] = useState<ReadonlyMap<number, number[] | null>>(new Map())
+  /** 動画ごとの音量波形 */
+  const [audioBySource, setAudioBySource] = useState<ReadonlyMap<number, AudioPeak[]>>(new Map())
+  /** 動画ごとのコマの帯（裏で軽量に抽出する） */
+  const [filmstrips, setFilmstrips] = useState<FilmstripFrame[][]>(() => sources.map(() => []))
   /** シークのために無音で一瞬再生している間（再生中の扱いにしない） */
   const warmingUpRef = useRef(false)
   /** 書き出し画面で書き出したファイル（編集に戻っても、変えていないクリップは書き出し直さない） */
   const exportCacheRef = useRef<ReadonlyMap<string, File>>(new Map())
-  const [edits, setEdits] = useState<Edits | null>(null)
+  /** 手で追加・編集したクリップ（動画ごと）。AI検出を実行した動画はここから外し、AIの提案をそのまま見せる */
+  const [manualClips, setManualClips] = useState<ReadonlyMap<number, EditClip[]>>(() => new Map())
 
   const durations = useMemo(() => sources.map((s) => s.duration), [sources])
   const offsets = useMemo(() => sourceOffsets(durations), [durations])
   const total = durations.reduce((a, b) => a + b, 0)
   const last = sources.length - 1
   const results = useMemo(() => analyses.map((a) => (a.status === 'done' ? a.result : null)), [analyses])
+  const hasAiResult = results.some((r) => r !== null)
 
-  // 解析はやり直さず、区間の計算だけをやり直す（動画ごと）
+  // AI解析が終わっている動画の提案クリップ（解析はやり直さず、パラメータ変更時はここだけ再計算する）
   const segments = useMemo(
     () => results.map((r) => (r ? segmentMotion(r.samples, r.duration, params, 'idea') : null)),
     [results, params],
   )
-  const suggested = useMemo(() => segments.map((s) => (s ? clipsFromIntervals(s.clips) : [])), [segments])
-  const validEdits = edits?.params === params ? edits.bySource : null
-  /** 動画ごとのクリップ（動画内の時刻） */
-  const sourceClips = useMemo(
-    () => suggested.map((clips, i) => validEdits?.get(i) ?? clips),
-    [suggested, validEdits],
+  const aiClips = useMemo(
+    () => segments.map((s) => (s ? clipsFromIntervals(s.clips) : [])),
+    [segments],
   )
-  const setSourceClips = (updates: ReadonlyMap<number, EditClip[]>) =>
-    setEdits((prev) => {
-      const base = prev?.params === params ? prev.bySource : new Map<number, EditClip[]>()
-      return { params, bySource: new Map([...base, ...updates]) }
-    })
+  /** 動画ごとのクリップ（手動編集があればそれを優先、なければAIの提案、どちらもなければ空） */
+  const sourceClips = useMemo(
+    () => sources.map((_, i) => manualClips.get(i) ?? aiClips[i]),
+    [sources, manualClips, aiClips],
+  )
 
-  // タイムラインに出すもの（全体の時刻）。スライダーで変わらないものは解析結果が増えたときだけ作り直す
+  const updateSourceClips = (updates: ReadonlyMap<number, EditClip[]>) => {
+    setManualClips((prev) => new Map([...prev, ...updates]))
+  }
+
+  // 動画ごとのコマの帯を裏で順に抽出する（AI解析とは独立してすぐ表示するため）
+  useEffect(() => {
+    const controller = new AbortController()
+    void (async () => {
+      for (let i = 0; i < sources.length; i++) {
+        if (controller.signal.aborted) return
+        try {
+          await extractFilmstrip(sources[i].url, {
+            signal: controller.signal,
+            onUpdate: (frames) => {
+              if (controller.signal.aborted) return
+              setFilmstrips((prev) => prev.map((f, j) => (j === i ? frames : f)))
+            },
+          })
+        } catch (e) {
+          if (e instanceof DOMException && e.name === 'AbortError') return
+          console.warn('コマの帯を作れませんでした', e)
+        }
+      }
+    })()
+    return () => controller.abort()
+  }, [sources])
+
+  // 表示に使うコマの帯（裏抽出とAI結果のうち、枚数が多い方を使う）
+  const effectiveFilmstrips = useMemo(
+    () =>
+      sources.map((_, i) => {
+        const bg = filmstrips[i] ?? []
+        const ai = results[i]?.filmstrip ?? []
+        return ai.length > bg.length ? ai : bg
+      }),
+    [sources, filmstrips, results],
+  )
+
+  // タイムラインに出すもの（全体の時刻）
   const timeline = useMemo(() => {
     const samples: MotionSample[] = []
+    const audioPeaks: AudioPeak[] = []
     const filmstrip: FilmstripFrame[] = []
     const excluded: Interval[] = []
     const pending: PendingRange[] = []
-    results.forEach((r, i) => {
+    sources.forEach((_, i) => {
       const offset = offsets[i]
+      filmstrip.push(...shiftTimes(effectiveFilmstrips[i], offset))
+      const audio = audioBySource.get(i)
+      if (audio) audioPeaks.push(...shiftTimes(audio, offset))
+      const r = results[i]
       if (!r) {
         const a = analyses[i]
-        const label = a.status === 'error' ? '解析できませんでした' : '解析中…'
-        pending.push({ start: offset, end: offset + durations[i], label, title: a.status === 'error' ? a.message : undefined })
+        if (a.status === 'running') {
+          pending.push({ start: offset, end: offset + durations[i], label: 'AI検出中…' })
+        } else if (a.status === 'error') {
+          pending.push({ start: offset, end: offset + durations[i], label: 'AI検出できませんでした', title: a.message })
+        }
         return
       }
       samples.push(...shiftTimes(r.samples, offset))
-      filmstrip.push(...shiftTimes(r.filmstrip, offset))
       excluded.push(...shiftIntervals(excludedIntervals(r.samples), offset))
     })
-    return { samples, filmstrip, excluded, pending }
-  }, [results, analyses, offsets, durations])
+    return { samples, audioPeaks, filmstrip, excluded, pending }
+  }, [sources, results, analyses, effectiveFilmstrips, audioBySource, offsets, durations])
+
   const freezes = useMemo(
     () => segments.flatMap((s, i) => shiftIntervals(s?.freezes ?? [], offsets[i])),
     [segments, offsets],
   )
-  const frameAspect = results.find((r) => r)?.frameAspect ?? 1
+  const frameAspect = sources[0]?.aspect ?? 1
   const clips = useMemo(
     () =>
       sourceClips.flatMap((list, i) =>
@@ -131,42 +190,68 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
     [keyframes, offsets],
   )
 
-  const chosen: NumberedClip[] = useMemo(
-    () =>
-      sourceClips.flatMap((list, source) =>
-        list.flatMap((c, i) => (c.keep ? [{ source, number: i + 1, clip: { start: c.start, end: c.end } }] : [])),
-      ),
-    [sourceClips],
-  )
+  /** クリップ配列から書き出し対象のリストを作る */
+  const buildChosen = (bySource: readonly EditClip[][]): NumberedClip[] =>
+    bySource.flatMap((list, source) =>
+      list.flatMap((c, i) => (c.keep ? [{ source, number: i + 1, clip: { start: c.start, end: c.end } }] : [])),
+    )
 
-  // ffmpeg.wasm は1つだけ使い回し、キーフレームの読み取りと書き出しを順番に実行する
+  const chosen: NumberedClip[] = useMemo(() => buildChosen(sourceClips), [sourceClips])
+
+  // トリムトグルON中の仮選択範囲（全体の時刻。選択を始めた動画の範囲に収める）
+  const markingRange = useMemo<Interval | null>(() => {
+    if (!marking) return null
+    const offset = offsets[marking.source]
+    const dur = durations[marking.source]
+    const localNow = Math.max(0, Math.min(dur, currentTime - offset))
+    return {
+      start: offset + Math.min(marking.anchor, localNow),
+      end: offset + Math.max(marking.anchor, localNow),
+    }
+  }, [marking, offsets, durations, currentTime])
+
+  // ffmpeg.wasm は1つだけ使い回し、キーフレーム・音量波形の読み取りと書き出しを順番に実行する
   const files = useMemo(() => sources.map((s) => s.file), [sources])
   const exporter = useClipExporter(files)
 
-  // キーフレームの時刻を、解析が終わった動画から順に読む（開始のつまみの吸着用。クリップがない動画には要らない）。
-  // 読み終えたら ffmpeg.wasm を終了してメモリを空ける
-  const nextKeyframeSource = results.findIndex((r, i) => r !== null && !keyframes.has(i))
+  // 編集画面を開いたらすぐ、動画ごとにキーフレームと音量波形を裏で読む。読み終えたら ffmpeg.wasm を終了してメモリを空ける
+  const nextKeyframeSource = sources.findIndex((_, i) => !keyframes.has(i))
+  const nextAudioSource = nextKeyframeSource < 0 ? sources.findIndex((_, i) => !audioBySource.has(i)) : -1
   useEffect(() => {
     if (busy) return
-    if (nextKeyframeSource < 0) {
-      exporter.release()
-      return
+    if (nextKeyframeSource >= 0) {
+      const i = nextKeyframeSource
+      const state = { cancelled: false }
+      exporter
+        .run((ex) => ex.keyframeTimes(i))
+        .then((times) => !state.cancelled && setKeyframes((prev) => new Map(prev).set(i, times)))
+        .catch((e) => {
+          if (state.cancelled) return
+          // 読めなくても編集・保存はできるので、吸着させないだけにする
+          console.warn('キーフレームを読めませんでした', e)
+          setKeyframes((prev) => new Map(prev).set(i, null))
+        })
+      return () => {
+        state.cancelled = true
+      }
     }
-    const i = nextKeyframeSource
-    const state = { cancelled: false }
-    exporter
-      .run((ex) => ex.keyframeTimes(i))
-      .then((times) => !state.cancelled && setKeyframes((prev) => new Map(prev).set(i, times)))
-      .catch((e) => {
-        if (state.cancelled) return
-        // 読めなくても編集・保存はできるので、吸着させないだけにする
-        console.warn('キーフレームを読めませんでした', e)
-        setKeyframes((prev) => new Map(prev).set(i, null))
-      })
-    return () => {
-      state.cancelled = true
+    if (nextAudioSource >= 0) {
+      const i = nextAudioSource
+      const state = { cancelled: false }
+      exporter
+        .run((ex) => ex.audioWaveform(i))
+        .then((peaks) => !state.cancelled && setAudioBySource((prev) => new Map(prev).set(i, peaks)))
+        .catch((e) => {
+          if (state.cancelled) return
+          console.warn('音量波形を読めませんでした', e)
+          setAudioBySource((prev) => new Map(prev).set(i, []))
+        })
+      return () => {
+        state.cancelled = true
+      }
     }
-  }, [exporter, nextKeyframeSource, busy])
+    exporter.release()
+  }, [exporter, nextKeyframeSource, nextAudioSource, busy])
 
   // 再生中は毎フレーム再生位置を読む（タイムラインを滑らかに流すため。timeupdate は間隔が粗い）。
   // クリップだけを再生しているときは、終わりで止める
@@ -193,6 +278,35 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
     frame.id = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame.id)
   }, [playing, playingClipEnd, activeOffset])
+
+  /** トリムトグルで選択中の範囲をクリップとして確定し、確定後のクリップ配列を返す */
+  const commitMarking = (overrideEndLocal?: number): EditClip[][] => {
+    if (!marking) return sourceClips
+    const s = marking.source
+    const dur = durations[s]
+    const endLocal = overrideEndLocal ?? Math.max(0, Math.min(dur, currentTime - offsets[s]))
+    const limits = { duration: dur, minSec: TIMELINE.minClipSec, keyframes: keyframes.get(s) ?? null }
+    const res = addClip(sourceClips[s], marking.anchor, endLocal, limits)
+    setMarking(null)
+    if (!res) return sourceClips
+    const nextAll = sourceClips.map((list, i) => (i === s ? res.clips : list))
+    updateSourceClips(new Map([[s, res.clips]]))
+    setSelectedId(globalClipId(s, res.addedId))
+    return nextAll
+  }
+
+  /** トリムトグルを切り替える（ONで選択開始、OFFで範囲をクリップ確定） */
+  const toggleMarking = () => {
+    if (marking) {
+      commitMarking()
+      return
+    }
+    setTool('select')
+    setSelectedId(null)
+    setPlayingClipId(null)
+    const local = Math.max(0, Math.min(durations[active], currentTime - offsets[active]))
+    setMarking({ source: active, anchor: local })
+  }
 
   /** プレビューを index 本目の動画に切り替え、読み込めたら local へシークする（play なら続けて再生する） */
   const switchTo = (index: number, local: number, play: boolean) => {
@@ -266,6 +380,11 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
       setCurrentTime(offsets[active] + durations[active])
       return
     }
+    // トリムトグルON中に動画の終わりに達したら、そこまでを確定して次の動画の先頭から続ける
+    if (marking && marking.source === active) {
+      commitMarking(durations[active])
+      if (active < last) setMarking({ source: active + 1, anchor: 0 })
+    }
     if (active >= last) return
     setCurrentTime(offsets[active + 1])
     switchTo(active + 1, 0, true)
@@ -325,6 +444,7 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
   }
 
   const playClip = (id: number) => {
+    if (marking) commitMarking()
     const el = videoRef.current
     const clip = clips.find((c) => c.id === id)
     if (!el || !clip) return
@@ -352,11 +472,11 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
     const limits = { duration: durations[source], minSec: TIMELINE.minClipSec, keyframes: keyframes.get(source) ?? null }
     const next = splitClip(sourceClips[source], localId, time - offsets[source], limits)
     if (!next) return false
-    setSourceClips(new Map([[source, next]]))
+    updateSourceClips(new Map([[source, next]]))
     return true
   }
 
-  // キーボード：スペースで再生・停止、A で選択ツール、B でカットツール（Final Cut Pro と同じ）
+  // キーボード：スペースで再生・停止、A で選択ツール、B でカットツール、M でトリム選択トグル
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {})
   useEffect(() => {
     keyHandlerRef.current = (e) => {
@@ -366,7 +486,12 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
         e.preventDefault()
         togglePlay()
       } else if (e.key === 'a' || e.key === 'A') setTool('select')
-      else if (e.key === 'b' || e.key === 'B') setTool('blade')
+      else if (e.key === 'b' || e.key === 'B') {
+        if (marking) commitMarking()
+        setTool('blade')
+      } else if (e.key === 'm' || e.key === 'M') {
+        toggleMarking()
+      }
     }
   })
   useEffect(() => {
@@ -378,15 +503,12 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
   const toggleKeep = (id: number) => {
     const { source, localId } = splitClipId(id)
     const list = sourceClips[source]
-    setSourceClips(new Map([[source, list.map((c) => (c.id === localId ? { ...c, keep: !c.keep } : c))]]))
+    updateSourceClips(new Map([[source, list.map((c) => (c.id === localId ? { ...c, keep: !c.keep } : c))]]))
   }
 
-  // 解析中の動画には手を付けない（空のクリップで上書きすると、解析が終わっても区間が出なくなる）
   const setAll = (keep: boolean) =>
-    setSourceClips(
-      new Map(
-        sourceClips.flatMap((list, i) => (results[i] ? [[i, list.map((c) => ({ ...c, keep }))] as const] : [])),
-      ),
+    updateSourceClips(
+      new Map(sourceClips.flatMap((list, i) => (list.length > 0 ? [[i, list.map((c) => ({ ...c, keep }))] as const] : []))),
     )
 
   // つまみのドラッグ。動かし始めたときのクリップを元に毎回計算する（縮め戻せば合体も元に戻る）
@@ -407,7 +529,7 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
     const next = trimClip(t.snapshot, t.localId, t.edge, time - offsets[t.source], limits)
     const moved = next.find((c) => c.id === t.localId)
     if (!moved) return
-    setSourceClips(new Map([[t.source, next]]))
+    updateSourceClips(new Map([[t.source, next]]))
     // 動かしている端のコマをプレビューに出す（タイムラインは動かさない）
     const edgeTime = t.edge === 'start' ? moved.start : moved.end
     if (edgeTime !== t.time) {
@@ -423,14 +545,42 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
     if (t) setCurrentTime(offsets[t.source] + t.time)
   }
 
-  // スライダーはAIの提案を作り直す。手で変えた内容があれば確かめてから捨てる
+  // スライダーはAIの提案を作り直す。AI解析済みの動画に手動変更があれば確かめてから捨てる
   const changeParams = (next: SegmentParams) => {
     const same = (Object.keys(next) as (keyof SegmentParams)[]).every((k) => next[k] === params[k])
     if (same) return
-    if (validEdits && validEdits.size > 0 && !window.confirm('手で調整した内容が消えます。作り直しますか？')) return
-    setEdits(null)
+    const hasManualOnAi = results.some((r, i) => r !== null && manualClips.has(i))
+    if (hasManualOnAi && !window.confirm('手で調整した内容が消えます。AIの提案を作り直しますか？')) return
+    setManualClips((prev) => {
+      const cleaned = new Map(prev)
+      results.forEach((r, i) => {
+        if (r !== null) cleaned.delete(i)
+      })
+      return cleaned
+    })
     setSelectedId(null)
     onChangeParams(next)
+  }
+
+  // AI動き検出：いま表示している動画だけ検出する
+  const runAiCurrent = () => {
+    if (marking) commitMarking()
+    if (sourceClips[active].length > 0 && !window.confirm('この動画のクリップをAIの検出結果で置き換えますか？')) return
+    setManualClips((prev) => {
+      const next = new Map(prev)
+      next.delete(active)
+      return next
+    })
+    onRunAi([active])
+  }
+
+  // AI動き検出：選んだ全動画をまとめて裏で検出する（設定シートから）
+  const runAiAll = () => {
+    if (marking) commitMarking()
+    const hasAnyClips = sourceClips.some((list) => list.length > 0)
+    if (hasAnyClips && !window.confirm('現在のクリップをAIの検出結果で置き換えますか？')) return
+    setManualClips(new Map())
+    onRunAi(sources.map((_, i) => i))
   }
 
   // CSV は再生位置にある動画のもの
@@ -440,13 +590,13 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
     downloadText(toCsv(activeResult.samples), `${baseName(sources[active].file.name)}_motion.csv`, 'text/csv')
   }
 
-  const pendingCount = analyses.filter((a) => a.status === 'pending').length
+  const runningCount = analyses.filter((a) => a.status === 'running').length
 
   if (exportSnapshot) {
     return (
       <ExportScreen
         sources={sources}
-        results={results}
+        filmstrips={effectiveFilmstrips}
         chosen={exportSnapshot.chosen}
         pendingCount={exportSnapshot.pendingCount}
         exporter={exporter}
@@ -475,25 +625,69 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
           <button type="button" className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="設定" title="設定">
             <Icon name="sliders" />
           </button>
-          {analyzing && sources.length > 1 && (
-            <span className="analyzing-pill" title="残りの動画を解析しています。終わった動画から編集できます">
-              解析中 {analyzing.index + 1}/{sources.length}・{Math.floor(analyzing.progress * 100)}%
-            </span>
+          {analyzing ? (
+            <button
+              type="button"
+              className="analyzing-pill"
+              onClick={onCancelAi}
+              title="タップでAI検出を中止する"
+            >
+              AI検出中 {analyzing.total > 1 ? `${analyzing.step + 1}/${analyzing.total}・` : ''}
+              {Math.floor(analyzing.progress * 100)}% ×
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="text-button ai-button"
+              onClick={runAiCurrent}
+              title="いま表示している動画の動きをAIで自動検出する"
+            >
+              <Icon name="sparkle" />
+              AI検出
+            </button>
           )}
           <button
             type="button"
             className="text-button"
             onClick={() => {
+              const latest = marking ? commitMarking() : sourceClips
+              const latestChosen = buildChosen(latest)
+              if (latestChosen.length === 0) return
               stop()
-              setExportSnapshot({ chosen, pendingCount })
+              setExportSnapshot({ chosen: latestChosen, pendingCount: runningCount })
             }}
-            disabled={chosen.length === 0}
+            disabled={chosen.length === 0 && (!markingRange || markingRange.end - markingRange.start < TIMELINE.minClipSec)}
             title={chosen.length === 0 ? '残すクリップがありません' : `残す${chosen.length}本を書き出す`}
           >
             <Icon name="export" />
             書き出す
           </button>
         </div>
+
+        <button
+          type="button"
+          className={`mark-button${marking ? ' active' : ''}`}
+          onClick={toggleMarking}
+          aria-pressed={marking !== null}
+          title={
+            marking
+              ? '選択終了（M）：いま選択している範囲をクリップとして確定する'
+              : '選択開始（M）：ONのあいだ再生・スクロールした範囲をクリップにする'
+          }
+        >
+          {marking && markingRange ? (
+            <>
+              <span className="mark-dot" aria-hidden="true" />
+              選択中 {formatDuration(markingRange.end - markingRange.start)}
+            </>
+          ) : (
+            <>
+              <Icon name="mark" />
+              選択
+            </>
+          )}
+        </button>
+
         <div className="tools" role="group" aria-label="道具">
           <button
             type="button"
@@ -508,7 +702,10 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
           <button
             type="button"
             className={`icon-button${tool === 'blade' ? ' active' : ''}`}
-            onClick={() => setTool('blade')}
+            onClick={() => {
+              if (marking) commitMarking()
+              setTool('blade')
+            }}
             aria-pressed={tool === 'blade'}
             aria-label="カット"
             title="カット（B）：帯をタップした位置で2つに分ける"
@@ -521,9 +718,11 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
       <Timeline
         duration={total}
         samples={timeline.samples}
+        audioPeaks={timeline.audioPeaks}
         filmstrip={timeline.filmstrip}
         frameAspect={frameAspect}
         clips={clips}
+        markingRange={markingRange}
         freezes={freezes}
         excluded={timeline.excluded}
         pending={timeline.pending}
@@ -555,6 +754,11 @@ export function EditScreen({ sources, analyses, analyzing, params, onChangeParam
           onChangeParams={changeParams}
           onResetParams={() => changeParams(SEGMENT_DEFAULTS.idea)}
           onSetAll={setAll}
+          onRunAiCurrent={runAiCurrent}
+          onRunAiAll={runAiAll}
+          hasAiResult={hasAiResult}
+          multiSource={sources.length > 1}
+          aiRunning={analyzing !== null}
           onExportCsv={exportCsv}
           canExportCsv={activeResult !== null}
           onBack={onBack}

@@ -2,9 +2,10 @@
 // 元動画は WORKERFS でマウントし、メモリに丸ごと複製せず必要な部分だけ読む。
 // 複数の動画をまとめて扱うため、動画ごとに別のフォルダにマウントする（同じファイル名があってもぶつからないように）
 import { FFFSType, FFmpeg } from '@ffmpeg/ffmpeg'
-import { ASSETS } from '../config'
+import { ASSETS, AUDIO } from '../config'
 import { clipFileName, cutArgs, videoMimeType } from '../export/naming'
 import { parseKeyframeTimes } from '../export/keyframes'
+import { buildAudioWaveform, type AudioPeak } from '../timeline/audio'
 import type { Interval } from '../analysis/segment'
 import { UserFacingError } from './videoFile'
 
@@ -15,6 +16,8 @@ export interface ClipExporter {
   exportClip(source: number, clip: Interval, index: number): Promise<File>
   /** source 本目の動画の映像のキーフレームの時刻（秒、昇順）。パケット情報だけを読み、映像はデコードしない */
   keyframeTimes(source: number): Promise<number[]>
+  /** source 本目の動画の音量波形（映像をデコードせず音声だけ読む）。音声がなければ空配列 */
+  audioWaveform(source: number): Promise<AudioPeak[]>
   /** マウントを外し、ワーカーを終了する */
   dispose(): Promise<void>
 }
@@ -81,6 +84,36 @@ export async function createClipExporter(sources: readonly File[]): Promise<Clip
       const times = parseKeyframeTimes(text)
       if (times.length === 0) throw new UserFacingError('動画のキーフレームを読み取れませんでした。')
       return times
+    },
+    async audioWaveform(source) {
+      const out = 'audio.raw'
+      // 映像をデコードせず（-vn）、モノラル・8bit PCMで音声だけ取り出す（1分で約240KB）
+      const code = await ffmpeg.exec([
+        '-v', 'error',
+        '-i', inputPath(source),
+        '-vn',
+        '-ac', '1',
+        '-ar', String(AUDIO.extractSampleRate),
+        '-f', 's8',
+        out,
+      ])
+      if (code !== 0) {
+        try {
+          await ffmpeg.deleteFile(out)
+        } catch {
+          // 音声のない動画では出力が作られない
+        }
+        return []
+      }
+      try {
+        const data = await ffmpeg.readFile(out)
+        await ffmpeg.deleteFile(out)
+        if (typeof data === 'string') return []
+        const pcm = new Int8Array(data.buffer, data.byteOffset, data.byteLength)
+        return buildAudioWaveform(pcm, AUDIO.extractSampleRate, AUDIO.waveformFps)
+      } catch {
+        return []
+      }
     },
     async dispose() {
       for (let i = 0; i < sources.length; i++) {

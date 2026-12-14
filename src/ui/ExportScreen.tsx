@@ -2,7 +2,7 @@
 import type { RefObject } from 'react'
 import { estimateClipBytes, type NumberedClip } from '../export/batch'
 import { splitFileName } from '../export/naming'
-import type { AnalysisResult, FilmstripFrame } from '../video/analyzeVideo'
+import type { FilmstripFrame } from '../video/analyzeVideo'
 import type { SourceVideo } from '../App'
 import { ClipSaver } from './ClipSaver'
 import { Icon } from './icons'
@@ -11,10 +11,10 @@ import type { ExporterQueue } from './useClipExporter'
 
 interface Props {
   sources: SourceVideo[]
-  /** 動画ごとの解析結果（解析中・失敗は null） */
-  results: (AnalysisResult | null)[]
+  /** 動画ごとのコマの帯（サムネイル表示用） */
+  filmstrips: readonly FilmstripFrame[][]
   chosen: NumberedClip[]
-  /** まだ解析が終わっていない動画の本数（その動画のクリップは含まれない） */
+  /** AI解析中の動画の本数 */
   pendingCount: number
   exporter: ExporterQueue
   /** 書き出し済みのファイル（画面を離れても持っておく） */
@@ -36,13 +36,13 @@ function frameAt(filmstrip: FilmstripFrame[], time: number): FilmstripFrame | un
   return best
 }
 
-export function ExportScreen({ sources, results, chosen, pendingCount, exporter, cacheRef, busy, onBusyChange, onBack }: Props) {
+export function ExportScreen({ sources, filmstrips, chosen, pendingCount, exporter, cacheRef, busy, onBusyChange, onBack }: Props) {
   const totalSec = chosen.reduce((s, c) => s + (c.clip.end - c.clip.start), 0)
   const totalBytes = chosen.reduce(
     (s, c) => s + estimateClipBytes(c.clip, sources[c.source].file.size, sources[c.source].duration),
     0,
   )
-  const frameAspect = results.find((r) => r)?.frameAspect ?? 1
+  const frameAspect = sources[0]?.aspect ?? 1
   const multi = sources.length > 1
 
   return (
@@ -64,7 +64,7 @@ export function ExportScreen({ sources, results, chosen, pendingCount, exporter,
 
       <ul className="export-grid" style={{ ['--aspect' as string]: frameAspect }}>
         {chosen.map((c) => {
-          const frame = frameAt(results[c.source]?.filmstrip ?? [], c.clip.start)
+          const frame = frameAt(filmstrips[c.source] ?? [], c.clip.start)
           const name = splitFileName(sources[c.source].file.name).base
           return (
             <li
