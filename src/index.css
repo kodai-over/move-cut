@@ -44,8 +44,7 @@ button {
   min-height: 100dvh;
 }
 
-.app.select,
-.app.analyzing {
+.app.select {
   display: flex;
   flex-direction: column;
   max-width: 420px;
@@ -53,8 +52,7 @@ button {
   padding: max(16px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
 }
 
-.select,
-.analyzing {
+.select {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -168,6 +166,57 @@ button {
   background: rgba(0, 0, 0, 0.45);
 }
 
+/* プレビューの下中央に重ねるトリム選択トグルボタン */
+.mark-button {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 18px;
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mark-button .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.mark-button.active {
+  border-color: var(--keep);
+  background: var(--keep);
+  color: var(--keep-text);
+}
+
+.mark-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d92d20;
+  animation: mark-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes mark-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+.ai-button {
+  margin-right: auto;
+  color: rgba(255, 255, 255, 0.85);
+}
+
 .tools .icon-button {
   width: 36px;
   height: 36px;
@@ -244,59 +293,21 @@ button {
   color: var(--success);
 }
 
-/* 解析中 */
-.analyzing-count {
-  margin: 0;
-  color: var(--muted);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
+/* AI検出中（タップで中止） */
 .analyzing-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
   margin-right: auto;
-  padding: 4px 10px;
-  border-radius: 12px;
-  background: rgba(0, 0, 0, 0.55);
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 18px;
+  background: rgba(0, 0, 0, 0.6);
   color: var(--text);
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-}
-
-.percent {
-  margin: 0;
-  font-size: 72px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-}
-
-.percent small {
-  font-size: 28px;
-  margin-left: 2px;
-  color: var(--muted);
-}
-
-progress {
-  width: 100%;
-  height: 4px;
-  appearance: none;
-  border: 0;
-  border-radius: 2px;
-  background: var(--raised);
-  overflow: hidden;
-}
-
-progress::-webkit-progress-bar {
-  background: var(--raised);
-}
-
-progress::-webkit-progress-value {
-  background: var(--keep);
-}
-
-progress::-moz-progress-bar {
-  background: var(--keep);
+  cursor: pointer;
 }
 
 /* 上部のバー（戻る・設定・書き出す） */
@@ -480,6 +491,18 @@ progress::-moz-progress-bar {
   border: 0;
   background: var(--keep);
   color: var(--keep-text);
+  text-decoration: none;
+}
+
+.clip-band.marking {
+  pointer-events: none;
+  z-index: 2;
+}
+
+.clip-band.marking .clip-body {
+  border: 2px solid var(--keep);
+  background: rgba(255, 210, 63, 0.35);
+  color: var(--text);
   text-decoration: none;
 }
 

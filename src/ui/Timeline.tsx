@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { Interval } from '../analysis/segment'
 import type { MotionSample } from '../analysis/types'
 import { CHART, TIMELINE } from '../config'
+import type { AudioPeak } from '../timeline/audio'
 import type { ClipEdge, EditClip } from '../timeline/clips'
 import { clampZoom, fitZoom, timeToX, waveformColumns, xToTime } from '../timeline/scale'
 import type { FilmstripFrame } from '../video/analyzeVideo'
@@ -21,10 +22,14 @@ export type TimelineTool = 'select' | 'blade'
 interface Props {
   duration: number
   samples: MotionSample[]
+  /** 音量波形（タイムライン全体の時刻） */
+  audioPeaks: AudioPeak[]
   filmstrip: FilmstripFrame[]
   /** コマの縦横比（幅÷高さ） */
   frameAspect: number
   clips: EditClip[]
+  /** トリムトグルで現在選択中の仮範囲（全体の時刻） */
+  markingRange: Interval | null
   freezes: Interval[]
   excluded: Interval[]
   /** 解析が終わっていない動画の範囲 */
@@ -160,6 +165,8 @@ export function Timeline(props: Props) {
   // 波形は見えている範囲だけを、表示幅のキャンバスに描く（長い動画でもキャンバスが大きくなりすぎないように）
   const sampleTimes = useMemo(() => props.samples.map((s) => s.time), [props.samples])
   const scores = useMemo(() => props.samples.map((s) => s.score), [props.samples])
+  const audioTimes = useMemo(() => props.audioPeaks.map((p) => p.time), [props.audioPeaks])
+  const audioLevels = useMemo(() => props.audioPeaks.map((p) => p.level), [props.audioPeaks])
   const maxScore = useMemo(
     () => Math.max(props.startThreshold * CHART.scoreAxisHeadroom, 1e-6, ...scores),
     [scores, props.startThreshold],
@@ -191,9 +198,29 @@ export function Timeline(props: Props) {
     band(props.excluded, CHART.excludedColor)
     band(props.freezes, CHART.freezeColor)
 
-    const y = (v: number) => h - 2 - (v / maxScore) * (h - 4)
     const left = Math.max(0, -origin)
     const right = Math.min(viewWidth, timeToX(duration, pxPerSec) - origin)
+    const hasMotion = sampleTimes.length > 0
+
+    // 音量波形（中央対称のバー。AI動き波形があるときは控えめに重ねる）
+    if (audioTimes.length > 0) {
+      const audioCols = waveformColumns(audioTimes, audioLevels, pxPerSec, Math.max(0, origin), viewWidth - left)
+      ctx.fillStyle = hasMotion ? CHART.audioSubtleColor : CHART.audioColor
+      const mid = h / 2
+      const maxHalf = h / 2 - 3
+      for (let x = 0; x < audioCols.length; x += 2) {
+        const v0 = audioCols[x]
+        const v1 = x + 1 < audioCols.length ? audioCols[x + 1] : null
+        const v = v0 === null ? v1 : v1 === null ? v0 : Math.max(v0, v1)
+        if (v === null) continue
+        const half = Math.max(1, v * maxHalf)
+        ctx.fillRect(x + left, mid - half, 1.5, half * 2)
+      }
+    }
+
+    if (!hasMotion) return
+
+    const y = (v: number) => h - 2 - (v / maxScore) * (h - 4)
 
     ctx.strokeStyle = CHART.thresholdColor
     ctx.lineWidth = 1
@@ -224,7 +251,21 @@ export function Timeline(props: Props) {
       lastX = x
     })
     ctx.stroke()
-  }, [viewWidth, pad, pxPerSec, duration, sampleTimes, scores, maxScore, props.excluded, props.freezes, props.startThreshold, props.endThreshold])
+  }, [
+    viewWidth,
+    pad,
+    pxPerSec,
+    duration,
+    sampleTimes,
+    scores,
+    audioTimes,
+    audioLevels,
+    maxScore,
+    props.excluded,
+    props.freezes,
+    props.startThreshold,
+    props.endThreshold,
+  ])
 
   // 次の描画フレームで1回だけ描き直す
   const requestDraw = useCallback(() => {
@@ -426,6 +467,20 @@ export function Timeline(props: Props) {
             style={{ top: TRACK_TOP, left: pad, width: trackWidth, height: TIMELINE.clipTrackHeight }}
           >
             {showKeyframes && <KeyframeTicks keyframes={keyframes} pxPerSec={pxPerSec} />}
+            {props.markingRange && (
+              <div
+                className="clip-band marking"
+                style={{
+                  left: timeToX(props.markingRange.start, pxPerSec),
+                  width: Math.max(4, timeToX(props.markingRange.end - props.markingRange.start, pxPerSec)),
+                }}
+              >
+                <span className="clip-body">
+                  {timeToX(props.markingRange.end - props.markingRange.start, pxPerSec) > TIMELINE.clipLabelMinPx &&
+                    formatDuration(props.markingRange.end - props.markingRange.start)}
+                </span>
+              </div>
+            )}
             {clips.map((c, i) => {
               const left = timeToX(c.start, pxPerSec)
               const width = Math.max(2, timeToX(c.end - c.start, pxPerSec))

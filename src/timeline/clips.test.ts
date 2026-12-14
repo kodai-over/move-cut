@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clipsFromIntervals, mergeOverlaps, splitClip, trimClip, type EditClip } from './clips'
+import { addClip, clipsFromIntervals, mergeOverlaps, splitClip, trimClip, type EditClip } from './clips'
 
 const limits = { duration: 60, minSec: 0.5, keyframes: null }
 const clip = (id: number, start: number, end: number, keep = true): EditClip => ({ id, start, end, keep })
@@ -91,5 +91,27 @@ describe('splitClip', () => {
 
   it('対象がなければ分けない', () => {
     expect(splitClip(clips, 9, 12, limits)).toBeNull()
+  })
+})
+
+describe('addClip', () => {
+  it('空の配列に新しい「残す」クリップを追加する', () => {
+    const res = addClip([], 10, 15, limits)
+    expect(res).toEqual({ clips: [clip(0, 10, 15, true)], addedId: 0 })
+  })
+
+  it('逆方向（後ろから前）に動かした範囲も正しく正規化して追加する', () => {
+    const res = addClip([], 20, 12, limits)
+    expect(res).toEqual({ clips: [clip(0, 12, 20, true)], addedId: 0 })
+  })
+
+  it('最短の長さに満たない場合は null を返す', () => {
+    expect(addClip([], 10, 10.3, limits)).toBeNull()
+  })
+
+  it('開始位置をキーフレームに吸着し、重なる既存クリップと合体する', () => {
+    const kf = { ...limits, keyframes: [0, 5, 10, 15] }
+    const res = addClip([clip(0, 2, 6, false)], 5.3, 12, kf)
+    expect(res).toEqual({ clips: [clip(1, 2, 12, true)], addedId: 1 })
   })
 })

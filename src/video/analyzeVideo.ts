@@ -77,6 +77,7 @@ export async function analyzeVideo(url: string, opts: AnalyzeOptions = {}): Prom
       if (opts.signal?.aborted) throw new DOMException('中止しました', 'AbortError')
       const time = times[i]
       await seekTo(video, time)
+      if (opts.signal?.aborted) throw new DOMException('中止しました', 'AbortError')
       ctx.drawImage(video, 0, 0, width, height)
       if (thumbCtx && time + 1e-6 >= nextFilmstripTime) {
         thumbCtx.drawImage(canvas, 0, 0, thumb.width, thumb.height)
