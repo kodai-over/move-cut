@@ -216,7 +216,7 @@ export const TIMELINE = {
 /** プレビュー */
 export const PREVIEW = {
   /** 長押しとみなすまでの時間（ミリ秒） */
-  longPressMs: 350,
+  longPressMs: 180,
   /** 長押し中の再生速度 */
   fastRate: 2,
   /** 再生ボタンで、末尾からこの秒数以内にいるときは先頭から再生し直す */

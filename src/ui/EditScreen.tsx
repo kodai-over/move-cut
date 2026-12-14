@@ -80,6 +80,12 @@ export function EditScreen({
   const [filmstrips, setFilmstrips] = useState<FilmstripFrame[][]>(() => sources.map(() => []))
   /** シークのために無音で一瞬再生している間（再生中の扱いにしない） */
   const warmingUpRef = useRef(false)
+  /** シーク完了を待っている次のシーク先（連続シークでデコードを潰さないよう最新だけ保留する） */
+  const queuedSeekRef = useRef<{ time: number; fast: boolean } | null>(null)
+  /** タイムラインのなぞり操作中か（裏のコマ抽出を一時停止し、デコーダをプレビューに専念させる） */
+  const scrubbingRef = useRef(false)
+  /** 再生中か（裏のコマ抽出のポーズ判定用） */
+  const playingRef = useRef(false)
   /** 書き出し画面で書き出したファイル（編集に戻っても、変えていないクリップは書き出し直さない） */
   const exportCacheRef = useRef<ReadonlyMap<string, File>>(new Map())
   /** 手で追加・編集したクリップ（動画ごと）。AI検出を実行した動画はここから外し、AIの提案をそのまま見せる */
@@ -120,6 +126,7 @@ export function EditScreen({
         try {
           await extractFilmstrip(sources[i].url, {
             signal: controller.signal,
+            shouldPause: () => scrubbingRef.current || playingRef.current,
             onUpdate: (frames) => {
               if (controller.signal.aborted) return
               setFilmstrips((prev) => prev.map((f, j) => (j === i ? frames : f)))
@@ -266,6 +273,7 @@ export function EditScreen({
     const tick = () => {
       const time = activeOffset + el.currentTime
       if (playingClipEnd !== null && time >= playingClipEnd) {
+        queuedSeekRef.current = null
         el.pause()
         el.currentTime = playingClipEnd - activeOffset
         setCurrentTime(playingClipEnd)
@@ -310,23 +318,38 @@ export function EditScreen({
 
   /** プレビューを index 本目の動画に切り替え、読み込めたら local へシークする（play なら続けて再生する） */
   const switchTo = (index: number, local: number, play: boolean) => {
+    queuedSeekRef.current = null
     switchRef.current = { local, play }
     // 読み込み直す間に毎フレームの読み取りが新しい動画の先頭の時刻を書き込まないよう、先に止める
     videoRef.current?.pause()
     setActive(index)
   }
 
+  /** fast ならキーフレーム優先の高速シーク（Safari の fastSeek）、そうでなければ正確な位置へシークする */
+  const applySeek = (el: HTMLVideoElement, time: number, fast: boolean) => {
+    if (fast && typeof el.fastSeek === 'function') el.fastSeek(time)
+    else el.currentTime = time
+  }
+
   /** 動画だけをシークする（再生位置の状態は変えない）。time は動画内の時刻 */
-  const seekVideo = (time: number) => {
+  const seekVideo = (time: number, fast = false) => {
     const el = videoRef.current
     if (!el) return
     pendingSeekRef.current = time
     if (el.played.length > 0 || !el.paused) {
-      el.currentTime = time
+      // 高速シーク中（なぞり中）はデコード進行中の上書きを避け、完了後に最新位置を適用する。
+      // 確定シーク（fast === false）は古い高速シークを待たず即座に正確な位置へ合わせる
+      if (fast && el.seeking) {
+        queuedSeekRef.current = { time, fast: true }
+        return
+      }
+      queuedSeekRef.current = null
+      applySeek(el, time, fast)
       return
     }
     // iOS Safari は一度も再生していない動画だと、シークしても表示中のコマが更新されない。
     // 無音のまま一瞬再生して止め、描画できる状態にしてからシークする
+    if (warmingUpRef.current) return
     const wasMuted = el.muted
     el.muted = true
     // この再生で play イベントが出ても再生中にしない（再生位置が 0 に戻って見えるため）
@@ -339,7 +362,8 @@ export function EditScreen({
       .finally(() => {
         warmingUpRef.current = false
         el.muted = wasMuted
-        el.currentTime = pendingSeekRef.current
+        queuedSeekRef.current = null
+        applySeek(el, pendingSeekRef.current, false)
         // 準備の間に再生を頼まれていたら（なぞり終えたときなど）、ここで再生する
         if (playAfterWarmUpRef.current) {
           playAfterWarmUpRef.current = false
@@ -348,18 +372,28 @@ export function EditScreen({
       })
   }
 
+  /** シーク完了時に保留中の最新シーク先を消化する */
+  const onSeeked = () => {
+    const queued = queuedSeekRef.current
+    if (!queued) return
+    queuedSeekRef.current = null
+    const el = videoRef.current
+    if (el) applySeek(el, queued.time, queued.fast)
+  }
+
   /** 全体の時刻へシークする（別の動画なら切り替える） */
-  const seek = (time: number) => {
+  const seek = (time: number, fast = false) => {
     setCurrentTime(time)
     const { index, local } = locate(time, offsets, durations)
     if (index !== active) switchTo(index, local, false)
-    else seekVideo(local)
+    else seekVideo(local, fast)
   }
 
   // 動画を読み込めたら、切り替えたときに頼まれた位置へシークする（書き出し画面から戻ったときは再生位置に戻す）
   const onLoaded = () => {
     const el = videoRef.current
     if (!el) return
+    queuedSeekRef.current = null
     const request = switchRef.current
     switchRef.current = null
     const local = request?.local ?? currentTime - activeOffset
@@ -395,23 +429,36 @@ export function EditScreen({
   }
 
   const setPlayingIfReal = (next: boolean) => {
-    if (!warmingUpRef.current) setPlaying(next)
+    if (!warmingUpRef.current) {
+      playingRef.current = next
+      setPlaying(next)
+    }
   }
 
   const stop = () => {
+    queuedSeekRef.current = null
+    playingRef.current = false
+    setPlaying(false)
     videoRef.current?.pause()
     setPlayingClipId(null)
   }
 
-  /** タイムラインをなぞった：再生中ならいったん止めてシークし、なぞり終えたら再生を続ける */
+  /** タイムラインをなぞった：再生中ならいったん止めて高速シークし、なぞり終えたら正確な位置へ合わせて再生を続ける */
   const scrub = (time: number) => {
+    scrubbingRef.current = true
     if (playing) {
       resumeAfterScrubRef.current = true
       stop()
     }
-    seek(time)
+    seek(time, true)
   }
   const scrubEnd = () => {
+    const wasScrubbing = scrubbingRef.current
+    scrubbingRef.current = false
+    // なぞり終えたら fastSeek のまま止めず、正確な位置へ最終シークする
+    if (wasScrubbing && !switchRef.current) {
+      seekVideo(pendingSeekRef.current, false)
+    }
     if (!resumeAfterScrubRef.current) return
     resumeAfterScrubRef.current = false
     // 別の動画へ切り替えて読み込み中なら、読み込めたら再生する
@@ -430,6 +477,9 @@ export function EditScreen({
   const togglePlay = () => {
     const el = videoRef.current
     if (!el) return
+    scrubbingRef.current = false
+    resumeAfterScrubRef.current = false
+    queuedSeekRef.current = null
     if (!el.paused) {
       stop()
       return
@@ -448,6 +498,9 @@ export function EditScreen({
   }
 
   const playClip = (id: number) => {
+    scrubbingRef.current = false
+    resumeAfterScrubRef.current = false
+    queuedSeekRef.current = null
     if (marking) commitMarking()
     const el = videoRef.current
     const clip = clips.find((c) => c.id === id)
@@ -521,9 +574,13 @@ export function EditScreen({
   )
   const trimStart = (id: number, edge: ClipEdge) => {
     stop()
+    scrubbingRef.current = true
     const { source, localId } = splitClipId(id)
     const clip = sourceClips[source]?.find((c) => c.id === localId)
-    if (!clip) return
+    if (!clip) {
+      scrubbingRef.current = false
+      return
+    }
     trimRef.current = { source, snapshot: sourceClips[source], localId, edge, time: edge === 'start' ? clip.start : clip.end }
   }
   const trim = (time: number) => {
@@ -538,15 +595,19 @@ export function EditScreen({
     const edgeTime = t.edge === 'start' ? moved.start : moved.end
     if (edgeTime !== t.time) {
       t.time = edgeTime
-      if (t.source === active) seekVideo(edgeTime)
+      if (t.source === active) seekVideo(edgeTime, true)
       else switchTo(t.source, edgeTime, false)
     }
   }
   const trimEnd = () => {
     const t = trimRef.current
     trimRef.current = null
-    // 離したら、動かした端に再生位置を合わせる
-    if (t) setCurrentTime(offsets[t.source] + t.time)
+    scrubbingRef.current = false
+    // 離したら、動かした端に再生位置を合わせ、正確な位置へ最終シークする
+    if (t) {
+      setCurrentTime(offsets[t.source] + t.time)
+      if (t.source === active && !switchRef.current) seekVideo(t.time, false)
+    }
   }
 
   // スライダーはAIの提案を作り直す。AI解析済みの動画に手動変更があれば確かめてから捨てる
@@ -633,6 +694,7 @@ export function EditScreen({
         onTogglePlay={togglePlay}
         onPlayingChange={setPlayingIfReal}
         onLoaded={onLoaded}
+        onSeeked={onSeeked}
         onEnded={onEnded}
       >
         <div className="bar overlay">
@@ -667,6 +729,8 @@ export function EditScreen({
               const latest = marking ? commitMarking() : sourceClips
               const latestChosen = buildChosen(latest)
               if (latestChosen.length === 0) return
+              scrubbingRef.current = false
+              resumeAfterScrubRef.current = false
               stop()
               setExportSnapshot({ chosen: latestChosen, pendingCount: pendingAiCount })
             }}
