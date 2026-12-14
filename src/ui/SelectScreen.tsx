@@ -22,9 +22,13 @@ interface Props {
 
 type LoadResult = { url: string } & ({ status: 'ok'; info: VideoInfo } | { status: 'error'; message: string })
 
+/** 同時にメタデータを読む動画の本数上限（iPhone Safariのデコーダ上限・メモリ圧迫を防ぐ） */
+const METADATA_CONCURRENCY = 3
+
 /** 動画のメタデータ（長さ・解像度）を読む */
 async function loadInfo(url: string): Promise<LoadResult> {
   const el = createVideoElement(url)
+  el.preload = 'metadata'
   try {
     return { url, status: 'ok', info: await loadVideoInfo(el) }
   } catch (e) {
@@ -40,12 +44,20 @@ export function SelectScreen({ videos, error, autoStart, onSelectFiles, onStart,
   const [loaded, setLoaded] = useState<{ videos: SelectedVideo[]; results: LoadResult[] } | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
 
-  // 選んだ動画のメタデータを並列で読み、非対応形式やサポート範囲外を事前に知らせる
+  // 選んだ動画のメタデータを並列数制限付きで読み、非対応形式やサポート範囲外を事前に知らせる
   useEffect(() => {
     if (videos.length === 0) return
     let cancelled = false
     void (async () => {
-      const results = await Promise.all(videos.map((v) => loadInfo(v.url)))
+      const results: LoadResult[] = new Array(videos.length)
+      let cursor = 0
+      const worker = async () => {
+        while (!cancelled && cursor < videos.length) {
+          const i = cursor++
+          results[i] = await loadInfo(videos[i].url)
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(METADATA_CONCURRENCY, videos.length) }, worker))
       if (!cancelled) setLoaded({ videos, results })
     })()
     return () => {

@@ -87,32 +87,31 @@ export async function createClipExporter(sources: readonly File[]): Promise<Clip
     },
     async audioWaveform(source) {
       const out = 'audio.raw'
-      // 映像をデコードせず（-vn）、モノラル・8bit PCMで音声だけ取り出す（1分で約240KB）
-      const code = await ffmpeg.exec([
-        '-v', 'error',
-        '-i', inputPath(source),
-        '-vn',
-        '-ac', '1',
-        '-ar', String(AUDIO.extractSampleRate),
-        '-f', 's8',
-        out,
-      ])
-      if (code !== 0) {
-        try {
-          await ffmpeg.deleteFile(out)
-        } catch {
-          // 音声のない動画では出力が作られない
-        }
-        return []
-      }
       try {
+        // 映像をデコードせず（-vn）、モノラル・8bit PCMで音声だけ取り出す（1分で約240KB）
+        const code = await ffmpeg.exec([
+          '-y',
+          '-v', 'error',
+          '-i', inputPath(source),
+          '-vn',
+          '-ac', '1',
+          '-ar', String(AUDIO.extractSampleRate),
+          '-f', 's8',
+          out,
+        ])
+        if (code !== 0) return []
         const data = await ffmpeg.readFile(out)
-        await ffmpeg.deleteFile(out)
         if (typeof data === 'string') return []
         const pcm = new Int8Array(data.buffer, data.byteOffset, data.byteLength)
         return buildAudioWaveform(pcm, AUDIO.extractSampleRate, AUDIO.waveformFps)
       } catch {
         return []
+      } finally {
+        try {
+          await ffmpeg.deleteFile(out)
+        } catch {
+          // 音声のない動画では出力が作られない
+        }
       }
     },
     async dispose() {

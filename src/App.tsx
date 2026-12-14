@@ -91,7 +91,7 @@ function App() {
   }
 
   /** 指定した動画のAI動き検出を裏で実行する */
-  const runAiAnalysis = async (indices: number[]) => {
+  const runAiAnalysis = async (indices: number[], onSourceDone?: (index: number) => void) => {
     const targets = indices.filter((i) => i >= 0 && i < sources.length)
     if (targets.length === 0) return
     abortRef.current?.abort()
@@ -108,20 +108,26 @@ function App() {
         try {
           const result = await analyzeVideo(sources[i].url, {
             signal: controller.signal,
-            onProgress: (progress) => setAnalyzing({ index: i, progress, step, total: targets.length }),
+            onProgress: (progress) => {
+              if (controller.signal.aborted || abortRef.current !== controller) return
+              setAnalyzing({ index: i, progress, step, total: targets.length })
+            },
           })
           next = { status: 'done', result }
         } catch (e) {
           if (e instanceof DOMException && e.name === 'AbortError') {
-            setAnalyses((prev) => prev.map((a, j) => (j === i && a.status === 'running' ? { status: 'idle' } : a)))
+            if (abortRef.current === controller) {
+              setAnalyses((prev) => prev.map((a, j) => (j === i && a.status === 'running' ? { status: 'idle' } : a)))
+            }
             return
           }
           console.error(e)
           const message = e instanceof UserFacingError ? e.message : '解析中に予期しないエラーが起きました。'
           next = { status: 'error', message }
         }
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || abortRef.current !== controller) return
         setAnalyses((prev) => prev.map((a, j) => (j === i ? next : a)))
+        if (next.status === 'done') onSourceDone?.(i)
       }
     } finally {
       release()
@@ -164,7 +170,7 @@ function App() {
           analyzing={analyzing}
           params={params}
           onChangeParams={setParams}
-          onRunAi={(indices) => void runAiAnalysis(indices)}
+          onRunAi={(indices, onSourceDone) => void runAiAnalysis(indices, onSourceDone)}
           onCancelAi={cancelAiAnalysis}
           onBack={backToSelect}
         />

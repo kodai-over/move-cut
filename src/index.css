@@ -44,8 +44,7 @@ button {
   min-height: 100dvh;
 }
 
-.app.select,
-.app.analyzing {
+.app.select {
   display: flex;
   flex-direction: column;
   max-width: 420px;
@@ -53,8 +52,7 @@ button {
   padding: max(16px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
 }
 
-.select,
-.analyzing {
+.select {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -295,61 +293,21 @@ button {
   color: var(--success);
 }
 
-/* 解析中 */
-.analyzing-count {
-  margin: 0;
-  color: var(--muted);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
+/* AI検出中（タップで中止） */
 .analyzing-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
   margin-right: auto;
-  padding: 6px 12px;
+  padding: 0 12px;
   border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 14px;
+  border-radius: 18px;
   background: rgba(0, 0, 0, 0.6);
   color: var(--text);
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-}
-
-.percent {
-  margin: 0;
-  font-size: 72px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-}
-
-.percent small {
-  font-size: 28px;
-  margin-left: 2px;
-  color: var(--muted);
-}
-
-progress {
-  width: 100%;
-  height: 4px;
-  appearance: none;
-  border: 0;
-  border-radius: 2px;
-  background: var(--raised);
-  overflow: hidden;
-}
-
-progress::-webkit-progress-bar {
-  background: var(--raised);
-}
-
-progress::-webkit-progress-value {
-  background: var(--keep);
-}
-
-progress::-moz-progress-bar {
-  background: var(--keep);
 }
 
 /* 上部のバー（戻る・設定・書き出す） */

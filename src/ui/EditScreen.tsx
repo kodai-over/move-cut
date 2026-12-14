@@ -30,8 +30,8 @@ interface Props {
   analyzing: AnalyzingProgress | null
   params: SegmentParams
   onChangeParams: (params: SegmentParams) => void
-  /** 指定した動画のAI動き検出を実行する */
-  onRunAi: (indices: number[]) => void
+  /** 指定した動画のAI動き検出を実行する（1本終わるごとに onSourceDone を呼ぶ） */
+  onRunAi: (indices: number[], onSourceDone?: (index: number) => void) => void
   /** 実行中のAI動き検出を中止する */
   onCancelAi: () => void
   onBack: () => void
@@ -156,7 +156,7 @@ export function EditScreen({
       const offset = offsets[i]
       filmstrip.push(...shiftTimes(effectiveFilmstrips[i], offset))
       const audio = audioBySource.get(i)
-      if (audio) audioPeaks.push(...shiftTimes(audio, offset))
+      if (audio) audioPeaks.push(...shiftTimes(audio.filter((p) => p.time <= durations[i]), offset))
       const r = results[i]
       if (!r) {
         const a = analyses[i]
@@ -280,7 +280,7 @@ export function EditScreen({
   }, [playing, playingClipEnd, activeOffset])
 
   /** トリムトグルで選択中の範囲をクリップとして確定し、確定後のクリップ配列を返す */
-  const commitMarking = (overrideEndLocal?: number): EditClip[][] => {
+  const commitMarking = (overrideEndLocal?: number, select = true): EditClip[][] => {
     if (!marking) return sourceClips
     const s = marking.source
     const dur = durations[s]
@@ -291,7 +291,7 @@ export function EditScreen({
     if (!res) return sourceClips
     const nextAll = sourceClips.map((list, i) => (i === s ? res.clips : list))
     updateSourceClips(new Map([[s, res.clips]]))
-    setSelectedId(globalClipId(s, res.addedId))
+    if (select) setSelectedId(globalClipId(s, res.addedId))
     return nextAll
   }
 
@@ -382,8 +382,12 @@ export function EditScreen({
     }
     // トリムトグルON中に動画の終わりに達したら、そこまでを確定して次の動画の先頭から続ける
     if (marking && marking.source === active) {
-      commitMarking(durations[active])
-      if (active < last) setMarking({ source: active + 1, anchor: 0 })
+      const continueNext = active < last
+      commitMarking(durations[active], !continueNext)
+      if (continueNext) {
+        setSelectedId(null)
+        setMarking({ source: active + 1, anchor: 0 })
+      }
     }
     if (active >= last) return
     setCurrentTime(offsets[active + 1])
@@ -562,25 +566,35 @@ export function EditScreen({
     onChangeParams(next)
   }
 
-  // AI動き検出：いま表示している動画だけ検出する
-  const runAiCurrent = () => {
-    if (marking) commitMarking()
-    if (sourceClips[active].length > 0 && !window.confirm('この動画のクリップをAIの検出結果で置き換えますか？')) return
+  /** AI解析が完了した動画の手動クリップ上書きを解除し、AIの提案を反映させる */
+  const clearManualForAi = (index: number) => {
     setManualClips((prev) => {
+      if (!prev.has(index)) return prev
       const next = new Map(prev)
-      next.delete(active)
+      next.delete(index)
       return next
     })
-    onRunAi([active])
+  }
+
+  const hasValidMarking = markingRange !== null && markingRange.end - markingRange.start >= TIMELINE.minClipSec
+
+  // AI動き検出：いま表示している動画だけ検出する（中止・エラー時に手動クリップを消さないよう、完了時に置き換える）
+  const runAiCurrent = () => {
+    const hasExisting = sourceClips[active].length > 0 || (marking?.source === active && hasValidMarking)
+    if (hasExisting && !window.confirm('この動画のクリップをAIの検出結果で置き換えますか？')) return
+    setMarking(null)
+    onRunAi([active], clearManualForAi)
   }
 
   // AI動き検出：選んだ全動画をまとめて裏で検出する（設定シートから）
   const runAiAll = () => {
-    if (marking) commitMarking()
-    const hasAnyClips = sourceClips.some((list) => list.length > 0)
+    const hasAnyClips = sourceClips.some((list) => list.length > 0) || hasValidMarking
     if (hasAnyClips && !window.confirm('現在のクリップをAIの検出結果で置き換えますか？')) return
-    setManualClips(new Map())
-    onRunAi(sources.map((_, i) => i))
+    setMarking(null)
+    onRunAi(
+      sources.map((_, i) => i),
+      clearManualForAi,
+    )
   }
 
   // CSV は再生位置にある動画のもの
@@ -590,7 +604,7 @@ export function EditScreen({
     downloadText(toCsv(activeResult.samples), `${baseName(sources[active].file.name)}_motion.csv`, 'text/csv')
   }
 
-  const runningCount = analyses.filter((a) => a.status === 'running').length
+  const pendingAiCount = analyzing ? analyzing.total - analyzing.step : 0
 
   if (exportSnapshot) {
     return (
@@ -654,10 +668,16 @@ export function EditScreen({
               const latestChosen = buildChosen(latest)
               if (latestChosen.length === 0) return
               stop()
-              setExportSnapshot({ chosen: latestChosen, pendingCount: runningCount })
+              setExportSnapshot({ chosen: latestChosen, pendingCount: pendingAiCount })
             }}
-            disabled={chosen.length === 0 && (!markingRange || markingRange.end - markingRange.start < TIMELINE.minClipSec)}
-            title={chosen.length === 0 ? '残すクリップがありません' : `残す${chosen.length}本を書き出す`}
+            disabled={chosen.length === 0 && !hasValidMarking}
+            title={
+              chosen.length > 0
+                ? `残す${chosen.length}本を書き出す`
+                : hasValidMarking
+                  ? '選択中の範囲を書き出す'
+                  : '残すクリップがありません'
+            }
           >
             <Icon name="export" />
             書き出す
