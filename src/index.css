@@ -24,9 +24,14 @@
   box-sizing: border-box;
 }
 
+html,
+body {
+  height: 100%;
+  overscroll-behavior: none;
+}
+
 body {
   margin: 0;
-  overscroll-behavior: none;
 }
 
 button {
@@ -45,6 +50,11 @@ button {
 }
 
 .app.select {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  overflow: hidden;
+  touch-action: none;
   display: flex;
   flex-direction: column;
   max-width: 420px;

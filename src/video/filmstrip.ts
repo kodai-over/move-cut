@@ -7,6 +7,28 @@ export interface FilmstripOptions {
   signal?: AbortSignal
   /** 途中経過をまとめて通知する（先頭から順にタイムラインへ表示するため） */
   onUpdate?: (frames: FilmstripFrame[]) => void
+  /** true を返している間は抽出を一時停止する（プレビューのシーク・再生とデコーダが競合しないように） */
+  shouldPause?: () => boolean
+}
+
+const PAUSE_POLL_MS = 120
+
+/** shouldPause() が解除されるまで待つ（中断されたらすぐ抜ける） */
+async function waitWhilePaused(shouldPause: (() => boolean) | undefined, signal?: AbortSignal): Promise<void> {
+  while (shouldPause?.()) {
+    if (signal?.aborted) throw new DOMException('中止しました', 'AbortError')
+    await new Promise<void>((resolve) => {
+      const onAbort = () => {
+        window.clearTimeout(timer)
+        resolve()
+      }
+      const timer = window.setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, PAUSE_POLL_MS)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  }
 }
 
 /** 動画1本から TIMELINE.filmstripIntervalSec ごとに縮小コマを取り出す */
@@ -28,6 +50,8 @@ export async function extractFilmstrip(url: string, opts: FilmstripOptions = {})
     const frames: FilmstripFrame[] = []
     const step = TIMELINE.filmstripIntervalSec
     for (let t = 0; t < info.duration; t += step) {
+      if (opts.signal?.aborted) throw new DOMException('中止しました', 'AbortError')
+      await waitWhilePaused(opts.shouldPause, opts.signal)
       if (opts.signal?.aborted) throw new DOMException('中止しました', 'AbortError')
       await seekTo(video, t)
       if (opts.signal?.aborted) throw new DOMException('中止しました', 'AbortError')

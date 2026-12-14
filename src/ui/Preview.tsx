@@ -13,13 +13,15 @@ interface Props {
   onPlayingChange: (playing: boolean) => void
   /** 動画を読み込めた（書き出し画面から戻ったときなどに、再生位置を戻すのに使う） */
   onLoaded: () => void
+  /** シークが完了した（連続シークのキュー消化に使う） */
+  onSeeked?: () => void
   /** 動画の終わりまで再生した（次の動画へ続けるのに使う） */
   onEnded: () => void
   /** 動画の上に重ねる操作（戻る・設定・書き出しなど） */
   children?: ReactNode
 }
 
-export function Preview({ videoRef, src, currentTime, duration, playing, onTogglePlay, onPlayingChange, onLoaded, onEnded, children }: Props) {
+export function Preview({ videoRef, src, currentTime, duration, playing, onTogglePlay, onPlayingChange, onLoaded, onSeeked, onEnded, children }: Props) {
   const [fast, setFast] = useState(false)
   const pressRef = useRef<{ timer: number; long: boolean; wasPlaying: boolean; wasMuted: boolean } | null>(null)
   const video = () => videoRef.current
@@ -32,12 +34,15 @@ export function Preview({ videoRef, src, currentTime, duration, playing, onToggl
       if (!el) return
       press.long = true
       el.playbackRate = PREVIEW.fastRate
-      // タイマーの中の play() は操作によるものとみなされず断られることがあるので、そのときは無音で再生する
-      void el.play().catch(() => {
-        el.muted = true
-        return el.play().catch(() => {})
-      })
       setFast(true)
+      // すでに再生中なら速度変更だけで即時反映される。停止中だけ再生を始める
+      if (el.paused) {
+        // タイマーの中の play() は操作によるものとみなされず断られることがあるので、そのときは無音で再生する
+        void el.play().catch(() => {
+          el.muted = true
+          return el.play().catch(() => {})
+        })
+      }
     }, PREVIEW.longPressMs)
     pressRef.current = press
   }
@@ -80,6 +85,7 @@ export function Preview({ videoRef, src, currentTime, duration, playing, onToggl
           onPlay={() => onPlayingChange(true)}
           onPause={() => onPlayingChange(false)}
           onLoadedMetadata={onLoaded}
+          onSeeked={onSeeked}
           onEnded={onEnded}
         />
         {!playing && !fast && (
