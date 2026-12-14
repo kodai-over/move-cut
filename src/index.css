@@ -52,7 +52,6 @@ button {
 .app.select {
   position: fixed;
   inset: 0;
-  height: 100dvh;
   overflow: hidden;
   touch-action: none;
   display: flex;
@@ -361,11 +360,11 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  /* 長押しで画像の保存メニューや文字選択が出ないようにする */
+  /* 長押しで画像の保存メニュー・文字選択・パン誤認による中断が起きないようにする */
   -webkit-touch-callout: none;
   user-select: none;
   -webkit-user-select: none;
-  touch-action: manipulation;
+  touch-action: none;
 }
 
 .preview-surface video {

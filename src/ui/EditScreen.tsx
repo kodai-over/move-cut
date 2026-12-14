@@ -273,6 +273,7 @@ export function EditScreen({
     const tick = () => {
       const time = activeOffset + el.currentTime
       if (playingClipEnd !== null && time >= playingClipEnd) {
+        queuedSeekRef.current = null
         el.pause()
         el.currentTime = playingClipEnd - activeOffset
         setCurrentTime(playingClipEnd)
@@ -336,9 +337,10 @@ export function EditScreen({
     if (!el) return
     pendingSeekRef.current = time
     if (el.played.length > 0 || !el.paused) {
-      // デコード進行中に上書きするとフレーム描画が途切れるため、完了後に最新位置を適用する
-      if (el.seeking) {
-        queuedSeekRef.current = { time, fast }
+      // 高速シーク中（なぞり中）はデコード進行中の上書きを避け、完了後に最新位置を適用する。
+      // 確定シーク（fast === false）は古い高速シークを待たず即座に正確な位置へ合わせる
+      if (fast && el.seeking) {
+        queuedSeekRef.current = { time, fast: true }
         return
       }
       queuedSeekRef.current = null
@@ -391,6 +393,7 @@ export function EditScreen({
   const onLoaded = () => {
     const el = videoRef.current
     if (!el) return
+    queuedSeekRef.current = null
     const request = switchRef.current
     switchRef.current = null
     const local = request?.local ?? currentTime - activeOffset
@@ -433,6 +436,9 @@ export function EditScreen({
   }
 
   const stop = () => {
+    queuedSeekRef.current = null
+    playingRef.current = false
+    setPlaying(false)
     videoRef.current?.pause()
     setPlayingClipId(null)
   }
@@ -471,6 +477,9 @@ export function EditScreen({
   const togglePlay = () => {
     const el = videoRef.current
     if (!el) return
+    scrubbingRef.current = false
+    resumeAfterScrubRef.current = false
+    queuedSeekRef.current = null
     if (!el.paused) {
       stop()
       return
@@ -489,6 +498,9 @@ export function EditScreen({
   }
 
   const playClip = (id: number) => {
+    scrubbingRef.current = false
+    resumeAfterScrubRef.current = false
+    queuedSeekRef.current = null
     if (marking) commitMarking()
     const el = videoRef.current
     const clip = clips.find((c) => c.id === id)
@@ -717,6 +729,8 @@ export function EditScreen({
               const latest = marking ? commitMarking() : sourceClips
               const latestChosen = buildChosen(latest)
               if (latestChosen.length === 0) return
+              scrubbingRef.current = false
+              resumeAfterScrubRef.current = false
               stop()
               setExportSnapshot({ chosen: latestChosen, pendingCount: pendingAiCount })
             }}

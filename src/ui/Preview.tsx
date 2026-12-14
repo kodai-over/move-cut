@@ -1,5 +1,5 @@
 // プレビュー動画。シークバーは出さず（タイムラインで操作する）、タップで再生／停止、長押しの間だけ2倍速で再生する
-import { useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { PREVIEW } from '../config'
 import { formatDuration } from './labels'
 
@@ -23,20 +23,26 @@ interface Props {
 
 export function Preview({ videoRef, src, currentTime, duration, playing, onTogglePlay, onPlayingChange, onLoaded, onSeeked, onEnded, children }: Props) {
   const [fast, setFast] = useState(false)
-  const pressRef = useRef<{ timer: number; long: boolean; wasPlaying: boolean; wasMuted: boolean } | null>(null)
+  const pressRef = useRef<{ pointerId: number; timer: number; long: boolean; wasPlaying: boolean; wasMuted: boolean } | null>(null)
   const video = () => videoRef.current
 
+  useEffect(() => {
+    return () => {
+      if (pressRef.current) window.clearTimeout(pressRef.current.timer)
+    }
+  }, [])
+
   const onPointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return
-    const press = { timer: 0, long: false, wasPlaying: playing, wasMuted: videoRef.current?.muted ?? false }
+    if (e.button !== 0 || pressRef.current) return
+    const press = { pointerId: e.pointerId, timer: 0, long: false, wasPlaying: playing, wasMuted: videoRef.current?.muted ?? false }
     press.timer = window.setTimeout(() => {
       const el = video()
-      if (!el) return
+      if (!el || pressRef.current !== press) return
       press.long = true
       el.playbackRate = PREVIEW.fastRate
       setFast(true)
-      // すでに再生中なら速度変更だけで即時反映される。停止中だけ再生を始める
-      if (el.paused) {
+      // すでに再生中なら速度変更だけで即時反映される。停止中（またはウォームアップ中）は再生を始める
+      if (el.paused || !press.wasPlaying) {
         // タイマーの中の play() は操作によるものとみなされず断られることがあるので、そのときは無音で再生する
         void el.play().catch(() => {
           el.muted = true
@@ -47,10 +53,10 @@ export function Preview({ videoRef, src, currentTime, duration, playing, onToggl
     pressRef.current = press
   }
 
-  const endPress = (cancelled: boolean) => {
+  const endPress = (e: React.PointerEvent, cancelled: boolean) => {
     const press = pressRef.current
+    if (!press || press.pointerId !== e.pointerId) return
     pressRef.current = null
-    if (!press) return
     window.clearTimeout(press.timer)
     if (press.long) {
       const el = video()
@@ -71,9 +77,9 @@ export function Preview({ videoRef, src, currentTime, duration, playing, onToggl
       <div
         className="preview-surface"
         onPointerDown={onPointerDown}
-        onPointerUp={() => endPress(false)}
-        onPointerCancel={() => endPress(true)}
-        onPointerLeave={() => endPress(true)}
+        onPointerUp={(e) => endPress(e, false)}
+        onPointerCancel={(e) => endPress(e, true)}
+        onPointerLeave={(e) => endPress(e, true)}
         onContextMenu={(e) => e.preventDefault()}
         title="タップで再生／停止、長押しで2倍速"
       >

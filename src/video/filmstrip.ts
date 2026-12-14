@@ -45,6 +45,8 @@ export async function extractFilmstrip(url: string, opts: FilmstripOptions = {})
     const ctx = thumb.getContext('2d')
     if (!ctx) return []
 
+    await waitWhilePaused(opts.shouldPause, opts.signal)
+    if (opts.signal?.aborted) throw new DOMException('中止しました', 'AbortError')
     detach = await prepareForFrameCapture(video)
     if (opts.signal?.aborted) throw new DOMException('中止しました', 'AbortError')
     const frames: FilmstripFrame[] = []
