@@ -478,8 +478,13 @@ export function EditScreen({
       playAfterWarmUpRef.current = true
       return
     }
+    const queued = queuedSeekRef.current
     queuedSeekRef.current = null
-    void videoRef.current?.play().catch(() => {})
+    const el = videoRef.current
+    if (!el) return
+    // 素早いスクロールの末尾が保留されていたら、再生前に最新位置へ高速シークしてから再開する
+    if (queued) applySeek(el, queued.time, true)
+    void el.play().catch(() => {})
   }
 
   const togglePlay = () => {
@@ -632,6 +637,7 @@ export function EditScreen({
       return cleaned
     })
     setSelectedId(null)
+    setMarking(null)
     onChangeParams(next)
   }
 
@@ -832,26 +838,34 @@ export function EditScreen({
             {clips.length === 0 ? (
               <p className="side-empty">「選択」または「AI検出」でクリップを追加します</p>
             ) : (
-              clips.map((c, i) => (
-                <div key={c.id} className={`side-clip${c.keep ? ' keep' : ''}${c.id === selectedId ? ' selected' : ''}`}>
-                  <button type="button" className="side-clip-jump" onClick={() => playClip(c.id)}>
-                    <span className="side-clip-num">{i + 1}</span>
-                    <span className="side-clip-range">
-                      {formatDuration(c.start)}〜{formatDuration(c.end)}
-                    </span>
-                    <span className="side-clip-len">{formatDuration(c.end - c.start)}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`side-clip-keep${c.keep ? ' active' : ''}`}
-                    onClick={() => toggleKeep(c.id)}
-                    aria-pressed={c.keep}
-                    title={c.keep ? '捨てるに切り替え' : '残すに切り替え'}
-                  >
-                    {c.keep ? '残す' : '捨てる'}
-                  </button>
-                </div>
-              ))
+              sourceClips.flatMap((list, source) =>
+                list.map((localClip, localIndex) => {
+                  const id = globalClipId(source, localClip.id)
+                  const start = localClip.start + offsets[source]
+                  const end = localClip.end + offsets[source]
+                  const label = sources.length > 1 ? `${source + 1}-${localIndex + 1}` : String(localIndex + 1)
+                  return (
+                    <div key={id} className={`side-clip${localClip.keep ? ' keep' : ''}${id === selectedId ? ' selected' : ''}`}>
+                      <button type="button" className="side-clip-jump" onClick={() => playClip(id)}>
+                        <span className="side-clip-num">{label}</span>
+                        <span className="side-clip-range">
+                          {formatDuration(start)}〜{formatDuration(end)}
+                        </span>
+                        <span className="side-clip-len">{formatDuration(end - start)}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`side-clip-keep${localClip.keep ? ' active' : ''}`}
+                        onClick={() => toggleKeep(id)}
+                        aria-pressed={localClip.keep}
+                        title={localClip.keep ? '捨てるに切り替え' : '残すに切り替え'}
+                      >
+                        {localClip.keep ? '残す' : '捨てる'}
+                      </button>
+                    </div>
+                  )
+                }),
+              )
             )}
           </div>
 

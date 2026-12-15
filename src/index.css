@@ -808,8 +808,8 @@ button {
   cursor: default;
 }
 
-/* 折りたたみインナーディスプレイ（iPhone Duo等）・タブレット・PC向けの2ペインUI */
-@media (min-width: 720px) {
+/* 折りたたみインナーディスプレイ（iPhone Duo等）・タブレット・PC向けの2ペインUI（横向きスマホは除外） */
+@media (min-width: 720px) and (min-height: 500px) {
   .side-panel {
     display: flex;
     flex-direction: column;
@@ -818,10 +818,12 @@ button {
     border-left: 1px solid var(--line);
     background: var(--panel);
     padding-top: env(safe-area-inset-top);
+    padding-right: env(safe-area-inset-right);
     min-height: 0;
   }
 
   .side-head {
+    flex: none;
     display: flex;
     flex-direction: column;
     gap: 8px;

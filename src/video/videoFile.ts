@@ -125,9 +125,14 @@ export interface SeekOptions {
 /** 指定時刻にシークして描画できる状態になるまで待つ */
 export async function seekTo(video: HTMLVideoElement, time: number, opts: SeekOptions = {}): Promise<void> {
   const { signal, resumeOnWake = false } = opts
+  let recoveredFromSleep = false
   for (let attempt = 0; ; attempt++) {
     if (resumeOnWake) await waitUntilVisible(signal)
     if (signal?.aborted) throw new DOMException('中止しました', 'AbortError')
+    // リトライ時に現在位置が目標と同じままだと Safari で seeked が発火しないため、一度わずかにずらす
+    if (attempt > 0 && Math.abs(video.currentTime - time) < 1e-4) {
+      video.currentTime = time > 0 ? Math.max(0, time - 0.05) : Math.min(video.duration || 0.05, 0.05)
+    }
     const outcome = await new Promise<'ok' | 'sleep'>((resolve, reject) => {
       let slept = false
       const onVisibility = () => {
@@ -135,7 +140,7 @@ export async function seekTo(video: HTMLVideoElement, time: number, opts: SeekOp
       }
       const timer = window.setTimeout(() => {
         cleanup()
-        if (resumeOnWake && (slept || document.visibilityState === 'hidden')) {
+        if (resumeOnWake && (slept || document.visibilityState === 'hidden' || (recoveredFromSleep && attempt < 5))) {
           resolve('sleep')
           return
         }
@@ -167,6 +172,7 @@ export async function seekTo(video: HTMLVideoElement, time: number, opts: SeekOp
       video.currentTime = time
     })
     if (outcome === 'ok') return
+    recoveredFromSleep = true
     // スリープ復帰後、停止したデコーダを起こし直してから再試行する
     await waitUntilVisible(signal)
     if (attempt >= 5) {
@@ -178,6 +184,7 @@ export async function seekTo(video: HTMLVideoElement, time: number, opts: SeekOp
       // 再生できなくても再シークを試みる
     }
     video.pause()
+    if (signal?.aborted) throw new DOMException('中止しました', 'AbortError')
   }
 }
 
