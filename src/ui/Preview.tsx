@@ -21,8 +21,16 @@ interface Props {
   children?: ReactNode
 }
 
+/** 音程補正のON/OFFを切り替える（iOS Safariは倍速時に音程補正を切ると切替ラグが減る） */
+function setPreservesPitch(el: HTMLVideoElement, enabled: boolean) {
+  const v = el as HTMLVideoElement & { webkitPreservesPitch?: boolean }
+  v.preservesPitch = enabled
+  if ('webkitPreservesPitch' in v) v.webkitPreservesPitch = enabled
+}
+
 export function Preview({ videoRef, src, currentTime, duration, playing, onTogglePlay, onPlayingChange, onLoaded, onSeeked, onEnded, children }: Props) {
-  const [fast, setFast] = useState(false)
+  const [fastSrc, setFastSrc] = useState<string | null>(null)
+  const fast = fastSrc === src
   const pressRef = useRef<{ pointerId: number; timer: number; long: boolean; wasPlaying: boolean; wasMuted: boolean } | null>(null)
   const video = () => videoRef.current
 
@@ -32,6 +40,19 @@ export function Preview({ videoRef, src, currentTime, duration, playing, onToggl
     }
   }, [])
 
+  // 動画が切り替わったら倍速状態と音程補正をリセットする
+  useEffect(() => {
+    if (pressRef.current) {
+      window.clearTimeout(pressRef.current.timer)
+      pressRef.current = null
+    }
+    const el = videoRef.current
+    if (el) {
+      el.playbackRate = 1
+      setPreservesPitch(el, true)
+    }
+  }, [src, videoRef])
+
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || pressRef.current) return
     const press = { pointerId: e.pointerId, timer: 0, long: false, wasPlaying: playing, wasMuted: videoRef.current?.muted ?? false }
@@ -39,8 +60,9 @@ export function Preview({ videoRef, src, currentTime, duration, playing, onToggl
       const el = video()
       if (!el || pressRef.current !== press) return
       press.long = true
+      setPreservesPitch(el, false)
       el.playbackRate = PREVIEW.fastRate
-      setFast(true)
+      setFastSrc(src)
       // すでに再生中なら速度変更だけで即時反映される。停止中（またはウォームアップ中）は再生を始める
       if (el.paused || !press.wasPlaying) {
         // タイマーの中の play() は操作によるものとみなされず断られることがあるので、そのときは無音で再生する
@@ -62,11 +84,12 @@ export function Preview({ videoRef, src, currentTime, duration, playing, onToggl
       const el = video()
       if (el) {
         el.playbackRate = 1
+        setPreservesPitch(el, true)
         el.muted = press.wasMuted
         // 止まっていたときに長押ししたなら、離したら止める（再生中なら等速で再生を続ける）
         if (!press.wasPlaying) el.pause()
       }
-      setFast(false)
+      setFastSrc(null)
     } else if (!cancelled) {
       onTogglePlay()
     }

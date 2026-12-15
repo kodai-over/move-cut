@@ -18,6 +18,7 @@ import { baseName, downloadText } from './browser'
 import { ExportScreen } from './ExportScreen'
 import { Icon } from './icons'
 import { formatDuration } from './labels'
+import { ParamSliders } from './ParamSliders'
 import { Preview } from './Preview'
 import { SettingsSheet } from './SettingsSheet'
 import { Timeline, type PendingRange, type TimelineTool } from './Timeline'
@@ -86,6 +87,11 @@ export function EditScreen({
   const scrubbingRef = useRef(false)
   /** 再生中か（裏のコマ抽出のポーズ判定用） */
   const playingRef = useRef(false)
+  /** AI検出中か（裏のコマ抽出を一時停止し、AI検出とデコーダが競合しないようにする） */
+  const analyzingRef = useRef(false)
+  useEffect(() => {
+    analyzingRef.current = analyzing !== null
+  }, [analyzing])
   /** 書き出し画面で書き出したファイル（編集に戻っても、変えていないクリップは書き出し直さない） */
   const exportCacheRef = useRef<ReadonlyMap<string, File>>(new Map())
   /** 手で追加・編集したクリップ（動画ごと）。AI検出を実行した動画はここから外し、AIの提案をそのまま見せる */
@@ -126,7 +132,7 @@ export function EditScreen({
         try {
           await extractFilmstrip(sources[i].url, {
             signal: controller.signal,
-            shouldPause: () => scrubbingRef.current || playingRef.current,
+            shouldPause: () => scrubbingRef.current || playingRef.current || analyzingRef.current,
             onUpdate: (frames) => {
               if (controller.signal.aborted) return
               setFilmstrips((prev) => prev.map((f, j) => (j === i ? frames : f)))
@@ -455,12 +461,13 @@ export function EditScreen({
   const scrubEnd = () => {
     const wasScrubbing = scrubbingRef.current
     scrubbingRef.current = false
-    // なぞり終えたら fastSeek のまま止めず、正確な位置へ最終シークする
-    if (wasScrubbing && !switchRef.current) {
+    const shouldResume = resumeAfterScrubRef.current
+    resumeAfterScrubRef.current = false
+    // 停止したまま終わるときは正確な位置へ最終シークする。再生を再開するときは再デコード待ちを省いてすぐ再生する
+    if (wasScrubbing && !shouldResume && !switchRef.current) {
       seekVideo(pendingSeekRef.current, false)
     }
-    if (!resumeAfterScrubRef.current) return
-    resumeAfterScrubRef.current = false
+    if (!shouldResume) return
     // 別の動画へ切り替えて読み込み中なら、読み込めたら再生する
     if (switchRef.current) {
       switchRef.current.play = true
@@ -471,7 +478,13 @@ export function EditScreen({
       playAfterWarmUpRef.current = true
       return
     }
-    void videoRef.current?.play().catch(() => {})
+    const queued = queuedSeekRef.current
+    queuedSeekRef.current = null
+    const el = videoRef.current
+    if (!el) return
+    // 素早いスクロールの末尾が保留されていたら、再生前に最新位置へ高速シークしてから再開する
+    if (queued) applySeek(el, queued.time, true)
+    void el.play().catch(() => {})
   }
 
   const togglePlay = () => {
@@ -624,6 +637,7 @@ export function EditScreen({
       return cleaned
     })
     setSelectedId(null)
+    setMarking(null)
     onChangeParams(next)
   }
 
@@ -683,20 +697,23 @@ export function EditScreen({
     )
   }
 
+  const chosenSec = chosen.reduce((s, c) => s + (c.clip.end - c.clip.start), 0)
+
   return (
     <section className="editor">
-      <Preview
-        videoRef={videoRef}
-        src={sources[active].url}
-        currentTime={currentTime}
-        duration={total}
-        playing={playing}
-        onTogglePlay={togglePlay}
-        onPlayingChange={setPlayingIfReal}
-        onLoaded={onLoaded}
-        onSeeked={onSeeked}
-        onEnded={onEnded}
-      >
+      <div className="editor-main">
+        <Preview
+          videoRef={videoRef}
+          src={sources[active].url}
+          currentTime={currentTime}
+          duration={total}
+          playing={playing}
+          onTogglePlay={togglePlay}
+          onPlayingChange={setPlayingIfReal}
+          onLoaded={onLoaded}
+          onSeeked={onSeeked}
+          onEnded={onEnded}
+        >
         <div className="bar overlay">
           <button type="button" className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="設定" title="設定">
             <Icon name="sliders" />
@@ -797,7 +814,86 @@ export function EditScreen({
             <Icon name="scissors" />
           </button>
         </div>
-      </Preview>
+        </Preview>
+
+        <aside className="side-panel" aria-label="クリップと操作パネル">
+          <div className="side-head">
+            <div className="side-summary">
+              <strong>クリップ</strong>
+              <span>
+                {chosen.length}本・{formatDuration(chosenSec)}
+              </span>
+            </div>
+            <div className="side-actions">
+              <button type="button" className="chip small" onClick={() => setAll(true)} disabled={clips.length === 0}>
+                全残す
+              </button>
+              <button type="button" className="chip small" onClick={() => setAll(false)} disabled={clips.length === 0}>
+                全捨てる
+              </button>
+            </div>
+          </div>
+
+          <div className="side-list">
+            {clips.length === 0 ? (
+              <p className="side-empty">「選択」または「AI検出」でクリップを追加します</p>
+            ) : (
+              sourceClips.flatMap((list, source) =>
+                list.map((localClip, localIndex) => {
+                  const id = globalClipId(source, localClip.id)
+                  const start = localClip.start + offsets[source]
+                  const end = localClip.end + offsets[source]
+                  const label = sources.length > 1 ? `${source + 1}-${localIndex + 1}` : String(localIndex + 1)
+                  return (
+                    <div key={id} className={`side-clip${localClip.keep ? ' keep' : ''}${id === selectedId ? ' selected' : ''}`}>
+                      <button type="button" className="side-clip-jump" onClick={() => playClip(id)}>
+                        <span className="side-clip-num">{label}</span>
+                        <span className="side-clip-range">
+                          {formatDuration(start)}〜{formatDuration(end)}
+                        </span>
+                        <span className="side-clip-len">{formatDuration(end - start)}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`side-clip-keep${localClip.keep ? ' active' : ''}`}
+                        onClick={() => toggleKeep(id)}
+                        aria-pressed={localClip.keep}
+                        title={localClip.keep ? '捨てるに切り替え' : '残すに切り替え'}
+                      >
+                        {localClip.keep ? '残す' : '捨てる'}
+                      </button>
+                    </div>
+                  )
+                }),
+              )
+            )}
+          </div>
+
+          <div className="side-footer">
+            <div className="side-ai-row">
+              <button type="button" className="chip small" disabled={analyzing !== null} onClick={runAiCurrent}>
+                この動画をAI検出
+              </button>
+              {sources.length > 1 && (
+                <button type="button" className="chip small" disabled={analyzing !== null} onClick={runAiAll}>
+                  全動画をAI検出
+                </button>
+              )}
+            </div>
+            {hasAiResult && (
+              <ParamSliders params={params} onChange={changeParams} onReset={() => changeParams(SEGMENT_DEFAULTS.idea)} />
+            )}
+            <div className="side-ai-row">
+              <button type="button" className="chip small" onClick={onBack}>
+                別の動画を選ぶ
+              </button>
+              <button type="button" className="chip small quiet" onClick={exportCsv} disabled={activeResult === null}>
+                CSV
+              </button>
+            </div>
+          </div>
+        </aside>
+      </div>
 
       <Timeline
         duration={total}

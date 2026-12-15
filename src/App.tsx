@@ -108,6 +108,7 @@ function App() {
         try {
           const result = await analyzeVideo(sources[i].url, {
             signal: controller.signal,
+            skipFilmstrip: true,
             onProgress: (progress) => {
               if (controller.signal.aborted || abortRef.current !== controller) return
               setAnalyzing({ index: i, progress, step, total: targets.length })

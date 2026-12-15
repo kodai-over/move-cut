@@ -16,6 +16,8 @@ import {
 export interface AnalyzeOptions {
   onProgress?: (ratio: number) => void
   signal?: AbortSignal
+  /** コマの帯を別処理で抽出済み・抽出中なら true にして JPEG 生成を省く */
+  skipFilmstrip?: boolean
 }
 
 /** タイムラインのコマの帯に使う、縮小したコマ */
@@ -57,11 +59,13 @@ export async function analyzeVideo(url: string, opts: AnalyzeOptions = {}): Prom
     throw new UserFacingError('骨格推定モデルの読み込みに失敗しました。通信状況を確認して、もう一度お試しください。')
   }
 
-  // コマの帯用：解析で描いたコマを縮小して保存する（動画を読み直さずに済むように）
-  const thumb = document.createElement('canvas')
-  thumb.height = TIMELINE.filmstripHeight
-  thumb.width = Math.round((width / height) * TIMELINE.filmstripHeight)
-  const thumbCtx = thumb.getContext('2d')
+  // コマの帯用：必要な場合だけ解析で描いたコマを縮小して保存する
+  const thumb = opts.skipFilmstrip ? null : document.createElement('canvas')
+  if (thumb) {
+    thumb.height = TIMELINE.filmstripHeight
+    thumb.width = Math.round((width / height) * TIMELINE.filmstripHeight)
+  }
+  const thumbCtx = thumb?.getContext('2d') ?? null
   const filmstrip: FilmstripFrame[] = []
   let nextFilmstripTime = 0
 
@@ -76,10 +80,10 @@ export async function analyzeVideo(url: string, opts: AnalyzeOptions = {}): Prom
     for (let i = 0; i < times.length; i++) {
       if (opts.signal?.aborted) throw new DOMException('中止しました', 'AbortError')
       const time = times[i]
-      await seekTo(video, time)
+      await seekTo(video, time, { signal: opts.signal, resumeOnWake: true })
       if (opts.signal?.aborted) throw new DOMException('中止しました', 'AbortError')
       ctx.drawImage(video, 0, 0, width, height)
-      if (thumbCtx && time + 1e-6 >= nextFilmstripTime) {
+      if (thumb && thumbCtx && time + 1e-6 >= nextFilmstripTime) {
         thumbCtx.drawImage(canvas, 0, 0, thumb.width, thumb.height)
         filmstrip.push({ time, url: thumb.toDataURL('image/jpeg', TIMELINE.filmstripQuality) })
         nextFilmstripTime = time + TIMELINE.filmstripIntervalSec
