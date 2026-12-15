@@ -322,3 +322,23 @@ describe('boundingBox', () => {
     expect(boundingBox(makePose({ x: 10, y: 20, size: 50 }))).toEqual({ minX: 10, minY: 20, maxX: 60, maxY: 70 })
   })
 })
+
+describe('buildMotionSeries fps正規化', () => {
+  it('5fpsでは1フレームあたりの移動量が2倍になるため、10fps基準に0.5倍で正規化される', () => {
+    const a = makePose({ size: 100 })
+    const b10 = moveJoints(a, [LANDMARK.rightWrist], 10, 0)
+    const b5 = moveJoints(a, [LANDMARK.rightWrist], 20, 0)
+    const mk = (time: number, mainPose: Pose): FrameObservation => ({
+      time,
+      mainPose,
+      continuous: true,
+      poseCount: 1,
+      diffScore: 0,
+      frameDiff: 0,
+      frameHeight: 200,
+    })
+    const s10 = buildMotionSeries([mk(0, a), mk(0.1, b10)], { ...PARAMS, sampleFps: 10, smoothingWindowSec: 0 })
+    const s5 = buildMotionSeries([mk(0, a), mk(0.2, b5)], { ...PARAMS, sampleFps: 5, smoothingWindowSec: 0 })
+    expect(s5[1].skeletonScore).toBeCloseTo(s10[1].skeletonScore!)
+  })
+})

@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import type { SelectedVideo } from '../App'
 import { createVideoElement, loadVideoInfo, supportWarnings, UserFacingError, type VideoInfo } from '../video/videoFile'
+import { keepScreenAwake } from './browser'
 
 export interface LoadedVideo {
   video: SelectedVideo
@@ -44,24 +45,38 @@ export function SelectScreen({ videos, error, autoStart, onSelectFiles, onStart,
   const [loaded, setLoaded] = useState<{ videos: SelectedVideo[]; results: LoadResult[] } | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
 
-  // 選んだ動画のメタデータを並列数制限付きで読み、非対応形式やサポート範囲外を事前に知らせる
+  // 選んだ動画のメタデータを並列数制限付きで読み、非対応形式やサポート範囲外を事前に知らせる。読み込み中はスリープを防ぐ
   useEffect(() => {
     if (videos.length === 0) return
     let cancelled = false
+    let releaseWakeLock: (() => void) | null = null
     void (async () => {
-      const results: LoadResult[] = new Array(videos.length)
-      let cursor = 0
-      const worker = async () => {
-        while (!cancelled && cursor < videos.length) {
-          const i = cursor++
-          results[i] = await loadInfo(videos[i].url)
-        }
+      releaseWakeLock = await keepScreenAwake()
+      if (cancelled) {
+        releaseWakeLock()
+        releaseWakeLock = null
+        return
       }
-      await Promise.all(Array.from({ length: Math.min(METADATA_CONCURRENCY, videos.length) }, worker))
-      if (!cancelled) setLoaded({ videos, results })
+      try {
+        const results: LoadResult[] = new Array(videos.length)
+        let cursor = 0
+        const worker = async () => {
+          while (!cancelled && cursor < videos.length) {
+            const i = cursor++
+            results[i] = await loadInfo(videos[i].url)
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(METADATA_CONCURRENCY, videos.length) }, worker))
+        if (!cancelled) setLoaded({ videos, results })
+      } finally {
+        releaseWakeLock?.()
+        releaseWakeLock = null
+      }
     })()
     return () => {
       cancelled = true
+      releaseWakeLock?.()
+      releaseWakeLock = null
     }
   }, [videos])
 

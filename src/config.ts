@@ -2,10 +2,12 @@
 
 /** 解析（ステップ1：動きスコアの算出）のパラメータ */
 export const ANALYSIS = {
-  /** 解析のサンプリングレート（fps） */
-  sampleFps: 10,
+  /** 解析のサンプリングレート（fps）。5fpsに間引き、スコアは基準fps換算で正規化して約2倍高速化する */
+  sampleFps: 5,
+  /** 動きスコアの基準サンプリングレート（fps）。閾値（0.08など）は10fps実測値ベースのため、この比率で換算する */
+  scoreRefFps: 10,
   /** 解析用に縮小するときの短辺（px）。元動画がこれより小さい場合は拡大しない */
-  shortSidePx: 240,
+  shortSidePx: 192,
   /** Pose Landmarker で検出する最大人数 */
   maxPoses: 2,
   /** 関節を「信頼できる」とみなす信頼度（visibility）の下限 */
@@ -210,13 +212,13 @@ export const TIMELINE = {
   /** マウスでつかんでこれ以上動かしたらドラッグとみなす（px）。これ未満ならクリック */
   dragThresholdPx: 4,
   /** 指でなぞるスクロールが止まったとみなすまでの時間（ミリ秒）。止まるまでは再生位置への自動スクロールをしない */
-  scrollIdleMs: 150,
+  scrollIdleMs: 50,
 } as const
 
 /** プレビュー */
 export const PREVIEW = {
   /** 長押しとみなすまでの時間（ミリ秒） */
-  longPressMs: 180,
+  longPressMs: 150,
   /** 長押し中の再生速度 */
   fastRate: 2,
   /** 再生ボタンで、末尾からこの秒数以内にいるときは先頭から再生し直す */

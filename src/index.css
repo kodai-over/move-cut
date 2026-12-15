@@ -347,11 +347,29 @@ button {
   height: 100%;
 }
 
+.editor-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
 .preview {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   background: var(--black);
+}
+
+/* 折りたたみインナーディスプレイ・タブレット・PC向けの右サイドパネル（狭い画面では非表示） */
+.side-panel {
+  display: none;
+}
+
+.chip.small {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
 }
 
 .preview-surface {
@@ -788,5 +806,164 @@ button {
 .chip:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* 折りたたみインナーディスプレイ（iPhone Duo等）・タブレット・PC向けの2ペインUI */
+@media (min-width: 720px) {
+  .side-panel {
+    display: flex;
+    flex-direction: column;
+    width: 272px;
+    flex: none;
+    border-left: 1px solid var(--line);
+    background: var(--panel);
+    padding-top: env(safe-area-inset-top);
+    min-height: 0;
+  }
+
+  .side-head {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .side-summary {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-size: 14px;
+  }
+
+  .side-summary span {
+    color: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .side-actions,
+  .side-ai-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .side-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .side-empty {
+    margin: 24px 8px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.5;
+    text-align: center;
+  }
+
+  .side-clip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px;
+    border-radius: 10px;
+    background: var(--raised);
+    border: 1px solid transparent;
+  }
+
+  .side-clip.selected {
+    border-color: var(--text);
+  }
+
+  .side-clip-jump {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 4px;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+
+  .side-clip-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .side-clip.keep .side-clip-num {
+    background: var(--keep);
+    color: var(--keep-text);
+  }
+
+  .side-clip-range {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .side-clip-len {
+    color: var(--muted);
+    font-size: 11px;
+  }
+
+  .side-clip-keep {
+    flex: none;
+    min-height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .side-clip-keep.active {
+    border-color: var(--keep);
+    background: var(--keep);
+    color: var(--keep-text);
+  }
+
+  .side-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border-top: 1px solid var(--line);
+    max-height: 45%;
+    overflow-y: auto;
+  }
+
+  .export {
+    max-width: 960px;
+  }
+
+  .export-grid {
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 8px;
+    padding: 8px 16px 20px;
+  }
 }
 

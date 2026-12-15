@@ -244,16 +244,19 @@ export function buildMotionSeries(
   const raw: number[] = []
   const rows: Omit<MotionSample, 'score'>[] = []
   const nearHit: boolean[] = []
+  // 骨格スコアは1フレームあたりの移動量なので、サンプリング間隔が変わっても閾値（基準fps換算）がずれないように補正する
+  const fpsScale = params.sampleFps > 0 ? params.sampleFps / ANALYSIS.scoreRefFps : 1
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i]
     // 別人どうしの位置の差を動きと誤認しないよう、追跡が続いているときだけ骨格スコアを計算する
     const prev = i > 0 && f.continuous ? frames[i - 1].mainPose : null
     const sk = skeletonScore(prev, f.mainPose, params.jointMinConfidence)
+    const scaledSkeleton = sk.score !== null ? sk.score * fpsScale : null
     let source: ScoreSource
     let value: number
-    if (sk.score !== null && sk.reliableJoints >= params.minReliableJoints) {
+    if (scaledSkeleton !== null && sk.reliableJoints >= params.minReliableJoints) {
       source = 'skeleton'
-      value = sk.score
+      value = scaledSkeleton
     } else if (f.diffScore !== null) {
       source = 'diff'
       value = f.diffScore
@@ -267,7 +270,7 @@ export function buildMotionSeries(
     raw.push(value)
     rows.push({
       time: f.time,
-      skeletonScore: sk.score,
+      skeletonScore: scaledSkeleton,
       diffScore: f.diffScore,
       frameDiff: f.frameDiff,
       source,

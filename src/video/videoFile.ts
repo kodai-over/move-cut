@@ -92,30 +92,93 @@ export function analysisSize(info: VideoInfo): { width: number; height: number }
   return { width: Math.round(info.width * scale), height: Math.round(info.height * scale) }
 }
 
-/** 指定時刻にシークして描画できる状態になるまで待つ */
-export function seekTo(video: HTMLVideoElement, time: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      cleanup()
-      reject(new UserFacingError('動画のフレーム取得が止まりました。アプリを開いたまま、もう一度お試しください。'))
-    }, ANALYSIS.seekTimeoutMs)
-    const onSeeked = () => {
-      cleanup()
-      resolve()
-    }
-    const onError = () => {
-      cleanup()
-      reject(new UserFacingError('動画の読み込み中にエラーが起きました。'))
-    }
+/** 画面が非表示（スリープ・別アプリ切替）の間は待機し、再表示されたら続行する */
+export async function waitUntilVisible(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new DOMException('中止しました', 'AbortError')
+  if (typeof document === 'undefined' || document.visibilityState === 'visible') return
+  await new Promise<void>((resolve, reject) => {
     const cleanup = () => {
-      window.clearTimeout(timer)
-      video.removeEventListener('seeked', onSeeked)
-      video.removeEventListener('error', onError)
+      document.removeEventListener('visibilitychange', onVisible)
+      signal?.removeEventListener('abort', onAbort)
     }
-    video.addEventListener('seeked', onSeeked)
-    video.addEventListener('error', onError)
-    video.currentTime = time
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        cleanup()
+        resolve()
+      }
+    }
+    const onAbort = () => {
+      cleanup()
+      reject(new DOMException('中止しました', 'AbortError'))
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+export interface SeekOptions {
+  signal?: AbortSignal
+  /** スリープや別アプリ切替でシークが止まったとき、エラーにせず復帰を待ってやり直す */
+  resumeOnWake?: boolean
+}
+
+/** 指定時刻にシークして描画できる状態になるまで待つ */
+export async function seekTo(video: HTMLVideoElement, time: number, opts: SeekOptions = {}): Promise<void> {
+  const { signal, resumeOnWake = false } = opts
+  for (let attempt = 0; ; attempt++) {
+    if (resumeOnWake) await waitUntilVisible(signal)
+    if (signal?.aborted) throw new DOMException('中止しました', 'AbortError')
+    const outcome = await new Promise<'ok' | 'sleep'>((resolve, reject) => {
+      let slept = false
+      const onVisibility = () => {
+        if (document.visibilityState === 'hidden') slept = true
+      }
+      const timer = window.setTimeout(() => {
+        cleanup()
+        if (resumeOnWake && (slept || document.visibilityState === 'hidden')) {
+          resolve('sleep')
+          return
+        }
+        reject(new UserFacingError('動画のフレーム取得が止まりました。アプリを開いたまま、もう一度お試しください。'))
+      }, ANALYSIS.seekTimeoutMs)
+      const onSeeked = () => {
+        cleanup()
+        resolve('ok')
+      }
+      const onError = () => {
+        cleanup()
+        reject(new UserFacingError('動画の読み込み中にエラーが起きました。'))
+      }
+      const onAbort = () => {
+        cleanup()
+        reject(new DOMException('中止しました', 'AbortError'))
+      }
+      const cleanup = () => {
+        window.clearTimeout(timer)
+        video.removeEventListener('seeked', onSeeked)
+        video.removeEventListener('error', onError)
+        document.removeEventListener('visibilitychange', onVisibility)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      video.addEventListener('seeked', onSeeked)
+      video.addEventListener('error', onError)
+      if (resumeOnWake) document.addEventListener('visibilitychange', onVisibility)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      video.currentTime = time
+    })
+    if (outcome === 'ok') return
+    // スリープ復帰後、停止したデコーダを起こし直してから再試行する
+    await waitUntilVisible(signal)
+    if (attempt >= 5) {
+      throw new UserFacingError('スリープからの復帰後に動画のフレーム取得を再開できませんでした。もう一度お試しください。')
+    }
+    try {
+      await video.play()
+    } catch {
+      // 再生できなくても再シークを試みる
+    }
+    video.pause()
+  }
 }
 
 /** 解析する時刻の一覧（0秒から sampleFps 間隔、終端は含まない） */
